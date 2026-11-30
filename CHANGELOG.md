@@ -18,6 +18,9 @@ packages are covered by the compatibility promise.
 - `otel`: OpenTelemetry module (`github.com/zt4ff/gokue/otel/v2`) with a span
   per job attempt (`Middleware`) and observable metrics for `Stats` and
   `JobStats` (`RegisterMetrics`) (#46).
+- `backend/storetest`: a conformance test suite for `backend.JobStore`
+  implementations, run by `MemoryStore` and the MongoDB store. It replaces
+  their duplicated contract tests (#32).
 
 ## [2.3.0] - 2026-11-27
 
