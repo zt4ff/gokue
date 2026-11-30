@@ -14,6 +14,13 @@ updates:
     groups:
       go-deps:
         patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /metrics/prometheus
+    schedule:
+      interval: weekly
+    groups:
+      go-deps:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

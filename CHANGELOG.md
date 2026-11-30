@@ -13,6 +13,9 @@ packages are covered by the compatibility promise.
   total and maximum duration of finished jobs, also served by the admin
   handler at `GET /stats/jobs`. `stats.Collector` gains `Record*` methods that
   update both the totals and the per-name counters (#3).
+- `metrics/prometheus`: a Prometheus collector in its own module
+  (`github.com/zt4ff/gokue/metrics/prometheus/v2`) that exports `Stats` and
+  `JobStats` as `gokue_*` metrics labelled by job name (#46).
 
 ## [2.3.0] - 2026-11-27
 
