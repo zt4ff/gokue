@@ -59,6 +59,10 @@ jobs:
         working-directory: backend/postgres
         run: go vet ./...
 
+      - name: go vet (metrics/prometheus)
+        working-directory: metrics/prometheus
+        run: go vet ./...
+
       # Pinned so a new staticcheck release (which may require a newer Go)
       # cannot break CI. Bump deliberately.
       - name: Install staticcheck
@@ -79,6 +83,11 @@ jobs:
         working-directory: backend/postgres
         run: staticcheck ./...
 
+      - name: Run staticcheck (metrics/prometheus)
+        if: matrix.go == 'stable'
+        working-directory: metrics/prometheus
+        run: staticcheck ./...
+
       - name: Test with race detector
         run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
@@ -92,6 +101,10 @@ jobs:
         working-directory: backend/postgres
         env:
           GOKUE_POSTGRES_URI: postgres://postgres:postgres@localhost:5432/postgres
+        run: go test -count=1 -race ./...
+
+      - name: Test with race detector (metrics/prometheus)
+        working-directory: metrics/prometheus
         run: go test -count=1 -race ./...
 
       - name: Run examples
@@ -132,6 +145,10 @@ jobs:
         with:
           version: v2.15.0
           working-directory: backend/postgres
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: metrics/prometheus
 
   vulncheck:
     name: govulncheck
@@ -145,6 +162,9 @@ jobs:
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
       - name: Run govulncheck
+        run: govulncheck ./...
+      - name: Run govulncheck (metrics/prometheus)
+        working-directory: metrics/prometheus
         run: govulncheck ./...
       # Informational: fixes for the MongoDB driver's indirect dependencies
       # need Go 1.25, above the module's minimum.

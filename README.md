@@ -584,6 +584,47 @@ for name, s := range q.JobStats() {
 Counts are kept in memory by the process that ran the jobs: on a persistent
 queue shared by several processes, each one reports only its own.
 
+### Prometheus metrics
+
+`metrics/prometheus` is a separate module that exports `Stats` and `JobStats`
+as Prometheus metrics, so the core module does not depend on the Prometheus
+client:
+
+```
+go get github.com/zt4ff/gokue/metrics/prometheus/v2@latest
+```
+
+```go
+import gokueprom "github.com/zt4ff/gokue/metrics/prometheus/v2"
+
+prometheus.MustRegister(gokueprom.New(q)) // WithConstLabels(prometheus.Labels{"queue": "emails"}) for several queues
+http.Handle("/metrics", promhttp.Handler())
+```
+
+The collector reads the queue's statistics on each scrape.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `gokue_jobs_enqueued_total`, `gokue_jobs_processed_total`, `gokue_jobs_failed_total`, `gokue_jobs_retried_total`, `gokue_jobs_dropped_total`, `gokue_jobs_retry_predicate_failed_total` | counter | `job` |
+| `gokue_job_duration_seconds_total` | counter | `job` |
+| `gokue_job_duration_seconds_max` | gauge | `job` |
+| `gokue_queue_depth`, `gokue_jobs_scheduled`, `gokue_jobs_running`, `gokue_workers_idle` | gauge | none |
+
+Example queries for a dashboard:
+
+```promql
+# Throughput per job name
+sum by (job) (rate(gokue_jobs_processed_total[5m]))
+# Share of finished jobs that failed
+sum by (job) (rate(gokue_jobs_failed_total[5m]))
+  / sum by (job) (rate(gokue_jobs_processed_total[5m]) + rate(gokue_jobs_failed_total[5m]))
+# Average time to final outcome, including retry backoff
+sum by (job) (rate(gokue_job_duration_seconds_total[5m]))
+  / sum by (job) (rate(gokue_jobs_processed_total[5m]) + rate(gokue_jobs_failed_total[5m]))
+# Backlog
+gokue_queue_depth + gokue_jobs_scheduled
+```
+
 ### Health checks
 
 `Queue.Health` reports whether the queue can take work: `ok`, `saturated`
