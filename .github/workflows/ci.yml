@@ -59,6 +59,10 @@ jobs:
         working-directory: backend/postgres
         run: go vet ./...
 
+      - name: go vet (metrics/prometheus)
+        working-directory: metrics/prometheus
+        run: go vet ./...
+
       - name: go vet (otel)
         working-directory: otel
         run: go vet ./...
@@ -83,6 +87,11 @@ jobs:
         working-directory: backend/postgres
         run: staticcheck ./...
 
+      - name: Run staticcheck (metrics/prometheus)
+        if: matrix.go == 'stable'
+        working-directory: metrics/prometheus
+        run: staticcheck ./...
+
       - name: Run staticcheck (otel)
         if: matrix.go == 'stable'
         working-directory: otel
@@ -101,6 +110,10 @@ jobs:
         working-directory: backend/postgres
         env:
           GOKUE_POSTGRES_URI: postgres://postgres:postgres@localhost:5432/postgres
+        run: go test -count=1 -race ./...
+
+      - name: Test with race detector (metrics/prometheus)
+        working-directory: metrics/prometheus
         run: go test -count=1 -race ./...
 
       - name: Test with race detector (otel)
@@ -148,6 +161,10 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+          working-directory: metrics/prometheus
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
           working-directory: otel
 
   vulncheck:
@@ -162,6 +179,9 @@ jobs:
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
       - name: Run govulncheck
+        run: govulncheck ./...
+      - name: Run govulncheck (metrics/prometheus)
+        working-directory: metrics/prometheus
         run: govulncheck ./...
       - name: Run govulncheck (otel)
         working-directory: otel

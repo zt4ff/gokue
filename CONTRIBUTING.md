@@ -32,6 +32,8 @@ breaking changes to them need a new major version (and module path suffix, e.g.
   real server when `GOKUE_POSTGRES_URI` is set (e.g.
   `postgres://postgres:postgres@localhost:5432/postgres`). Tags are
   `backend/postgres/vX.Y.Z`.
+- `metrics/prometheus`, a separate Go module in the same way so the core does
+  not depend on the Prometheus client. Tags are `metrics/prometheus/vX.Y.Z`.
 - `otel`, a separate Go module in the same way so the core does not depend on
   OpenTelemetry. Tags are `otel/vX.Y.Z`.
 
