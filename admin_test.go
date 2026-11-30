@@ -77,6 +77,17 @@ func TestAdminHandlerDeadJobsAndReplay(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&s); err != nil || rec.Code != http.StatusOK || s.Enqueued != 1 || s.Failed == 0 {
 		t.Fatalf("GET /stats = %d %+v %v", rec.Code, s, err)
 	}
+
+	rec = adminDo(t, mux, http.MethodGet, "/admin/stats/jobs")
+	var js map[string]struct{ Enqueued, Failed uint64 }
+	if err := json.NewDecoder(rec.Body).Decode(&js); err != nil || rec.Code != http.StatusOK || len(js) != 1 {
+		t.Fatalf("GET /stats/jobs = %d %+v %v", rec.Code, js, err)
+	}
+	for _, j := range js {
+		if j.Enqueued != 1 || j.Failed == 0 {
+			t.Fatalf("GET /stats/jobs = %+v", js)
+		}
+	}
 }
 
 func TestAdminHandlerReplayNotFailedAndInMemory(t *testing.T) {

@@ -34,6 +34,7 @@ type DeadJob struct {
 // Routes:
 //
 //	GET  /stats             Stats as JSON
+//	GET  /stats/jobs        JobStats as JSON, keyed by job name (durations in nanoseconds)
 //	GET  /dead?limit=N      failed jobs as JSON, oldest first (default limit 100, 0 for all)
 //	POST /dead/{id}/replay  Replay the job; 204 on success
 //
@@ -48,6 +49,9 @@ func (q *Queue) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, q.Stats())
+	})
+	mux.HandleFunc("GET /stats/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, q.JobStats())
 	})
 	mux.HandleFunc("GET /dead", func(w http.ResponseWriter, r *http.Request) {
 		limit := int64(defaultDeadJobsLimit)

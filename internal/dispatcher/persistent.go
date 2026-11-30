@@ -71,7 +71,7 @@ func (d *Dispatcher) save(ctx context.Context, task Task) error {
 		d.local.Delete(id)
 		return err
 	}
-	d.collector.IncEnqueued()
+	d.collector.RecordEnqueued(task.Name)
 	logger.LogSubmitEnqueued(d.logger, task.Name)
 	d.wakeAfter(delay)
 	return nil
@@ -238,7 +238,7 @@ func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 	j, err := d.codec.Decode(rec.Name, rec.Payload)
 	if err != nil {
 		d.local.Delete(rec.ID)
-		d.collector.IncFailed()
+		d.collector.RecordFailed(task.Name, 0)
 		logger.LogJobFailure(d.logger, task.Name, int(rec.Attempts), err, 0)
 		finish(backend.StatusFailed, err)
 		return
