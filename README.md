@@ -740,6 +740,25 @@ if err != nil {
 `Register` rejects types that would not round-trip (for example, types with no
 exported fields) with `backend.ErrNoSerializableFields`.
 
+### Writing a JobStore
+
+To back a queue with another database, implement `backend.JobStore` and run the
+conformance suite in `backend/storetest` against it. It checks the contract the
+queue relies on: claim order, skipping jobs that are not due, exclusive claims
+under concurrency, optimistic versioning, listing, stale-lease recovery, and a
+queue running stored jobs end to end.
+
+```go
+func TestConformance(t *testing.T) {
+	storetest.Run(t, func(t *testing.T) backend.JobStore {
+		s := newEmptyStore(t) // a fresh store per subtest; clean up with t.Cleanup
+		return s
+	})
+}
+```
+
+`MemoryStore` and the MongoDB store both run this suite.
+
 ## Configuration reference
 
 ### Queue options
