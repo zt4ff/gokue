@@ -472,6 +472,16 @@ func (q *Queue) CloseWithMode(ctx context.Context, mode ShutdownMode) error {
 	return q.dispatcher.CloseWithMode(ctx, mode)
 }
 
+// JobStats returns statistics for each job name this queue has seen, keyed
+// by job name. The totals match Stats. Counts are kept by this process only:
+// on a persistent queue they do not include jobs run by other processes.
+func (q *Queue) JobStats() map[string]stats.JobSnapshot {
+	if q == nil || q.dispatcher == nil {
+		return map[string]stats.JobSnapshot{}
+	}
+	return q.dispatcher.JobStats()
+}
+
 // Stats returns a snapshot of the current execution statistics.
 func (q *Queue) Stats() stats.Snapshot {
 	if q == nil {

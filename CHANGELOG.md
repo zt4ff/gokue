@@ -7,6 +7,13 @@ packages are covered by the compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- `Queue.JobStats` returns `stats.JobSnapshot` counters per job name, with
+  total and maximum duration of finished jobs, also served by the admin
+  handler at `GET /stats/jobs`. `stats.Collector` gains `Record*` methods that
+  update both the totals and the per-name counters (#3).
+
 ## [2.3.0] - 2026-11-27
 
 ### Added

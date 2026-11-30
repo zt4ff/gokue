@@ -247,7 +247,7 @@ func (d *Dispatcher) Submit(ctx context.Context, task Task) error {
 	select {
 	case d.slots <- struct{}{}:
 	case <-ctx.Done():
-		d.collector.IncDropped()
+		d.collector.RecordDropped(task.Name)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonContextCancelled)
 		return ctx.Err()
 	case <-d.closing:
@@ -265,7 +265,7 @@ func (d *Dispatcher) Submit(ctx context.Context, task Task) error {
 func (d *Dispatcher) enqueue(task Task) {
 	task.holdsSlot = true
 	d.work.Add(1)
-	d.collector.IncEnqueued()
+	d.collector.RecordEnqueued(task.Name)
 	logger.LogSubmitEnqueued(d.logger, task.Name)
 	if task.RunAt.After(time.Now()) {
 		// Counted before the hand-off so Stats sees it once Submit returns.
@@ -335,7 +335,7 @@ func (d *Dispatcher) TrySubmit(ctx context.Context, task Task) error {
 		d.enqueue(task)
 		return nil
 	default:
-		d.collector.IncDropped()
+		d.collector.RecordDropped(task.Name)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonQueueFull)
 		return ErrQueueFull
 	}
@@ -431,6 +431,11 @@ func (d *Dispatcher) CloseWithMode(ctx context.Context, mode ShutdownMode) error
 		logger.LogCloseComplete(d.logger, string(mode), duration, ctx.Err())
 		return ctx.Err()
 	}
+}
+
+// JobStats returns the statistics of each job name seen by this dispatcher.
+func (d *Dispatcher) JobStats() map[string]stats.JobSnapshot {
+	return d.collector.JobSnapshots()
 }
 
 // Stats returns a snapshot of the current execution statistics.
@@ -574,7 +579,7 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 	}
 	if err == nil {
 		duration := time.Since(startTime)
-		d.collector.IncProcessed()
+		d.collector.RecordProcessed(task.Name, duration)
 		logger.LogJobSuccess(d.logger, task.Name, duration)
 		d.callHook(d.cfg.OnSuccess, config.JobEvent{Name: task.Name, Attempt: attempt + 1, Duration: duration})
 		return outcomeSucceeded, 0, nil
@@ -584,15 +589,15 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 	// retry remains.
 	if attempt < maxRetries && retryPredicates != nil && !retryPredicates(err) {
 		duration := time.Since(startTime)
-		d.collector.IncRetryPredicatesFailed()
-		d.collector.IncFailed()
+		d.collector.RecordRetryPredicateFailed(task.Name)
+		d.collector.RecordFailed(task.Name, duration)
 		logger.LogJobFailure(d.logger, task.Name, attempt+1, err, duration)
 		d.callHook(d.cfg.OnFailure, config.JobEvent{Name: task.Name, Attempt: attempt + 1, Err: err, Duration: duration})
 		return outcomeFailed, 0, err
 	}
 
 	if attempt < maxRetries {
-		d.collector.IncRetried()
+		d.collector.RecordRetried(task.Name)
 		delay := retryDelay(retryBaseDelay, d.cfg.MaxRetryDelay, attempt, d.cfg.BackoffStrategy)
 		logger.LogJobRetry(d.logger, task.Name, attempt+1, err, delay)
 		d.callHook(d.cfg.OnRetry, config.JobEvent{Name: task.Name, Attempt: attempt + 1, Err: err, Duration: time.Since(startTime), RetryDelay: delay})
@@ -600,7 +605,7 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 	}
 
 	duration := time.Since(startTime)
-	d.collector.IncFailed()
+	d.collector.RecordFailed(task.Name, duration)
 	logger.LogJobFailure(d.logger, task.Name, attempt+1, err, duration)
 	d.callHook(d.cfg.OnFailure, config.JobEvent{Name: task.Name, Attempt: attempt + 1, Err: err, Duration: duration})
 	return outcomeFailed, 0, err

@@ -1,7 +1,11 @@
 // Package stats provides statistics collection for the gokue job queue.
 package stats
 
-import "sync/atomic"
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+)
 
 // Collector tracks queue activity without taking locks on the hot path using atomic operations.
 type Collector struct {
@@ -17,6 +21,57 @@ type Collector struct {
 	dropped atomic.Uint64
 	// retryPredicatesFailed counts the number of jobs that failed a retry predicate function.
 	retryPredicatesFailed atomic.Uint64
+	// jobs maps a job name to its *jobCounters.
+	jobs sync.Map
+}
+
+type jobCounters struct {
+	enqueued, processed, failed, retried, dropped, retryPredicatesFailed atomic.Uint64
+	totalNanos, maxNanos                                                 atomic.Int64
+}
+
+func (c *Collector) job(name string) *jobCounters {
+	if v, ok := c.jobs.Load(name); ok {
+		return v.(*jobCounters)
+	}
+	v, _ := c.jobs.LoadOrStore(name, &jobCounters{})
+	return v.(*jobCounters)
+}
+
+func (j *jobCounters) observe(d time.Duration) {
+	n := int64(d)
+	j.totalNanos.Add(n)
+	for {
+		cur := j.maxNanos.Load()
+		if n <= cur || j.maxNanos.CompareAndSwap(cur, n) {
+			return
+		}
+	}
+}
+
+// JobSnapshot is a point-in-time capture of the statistics of one job name.
+// The counters have the same meaning as in Snapshot.
+type JobSnapshot struct {
+	Enqueued              uint64
+	Processed             uint64
+	Failed                uint64
+	Retried               uint64
+	Dropped               uint64
+	RetryPredicatesFailed uint64
+	// TotalDuration and MaxDuration cover finished jobs (Processed plus
+	// Failed), from the start of the first attempt to the final outcome,
+	// including retry backoff.
+	TotalDuration time.Duration
+	MaxDuration   time.Duration
+}
+
+// AvgDuration is the mean duration of finished jobs, or 0 if none finished.
+func (s JobSnapshot) AvgDuration() time.Duration {
+	n := s.Processed + s.Failed
+	if n == 0 {
+		return 0
+	}
+	return s.TotalDuration / time.Duration(n)
 }
 
 // Snapshot represents a point-in-time capture of queue statistics.
@@ -94,4 +149,67 @@ func (c *Collector) Snapshot() Snapshot {
 		Dropped:               c.dropped.Load(),
 		RetryPredicatesFailed: c.retryPredicatesFailed.Load(),
 	}
+}
+
+// RecordEnqueued counts an enqueued job, in total and for name.
+func (c *Collector) RecordEnqueued(name string) {
+	c.IncEnqueued()
+	c.job(name).enqueued.Add(1)
+}
+
+// RecordProcessed counts a job that succeeded after d, in total and for name.
+func (c *Collector) RecordProcessed(name string, d time.Duration) {
+	c.IncProcessed()
+	j := c.job(name)
+	j.processed.Add(1)
+	j.observe(d)
+}
+
+// RecordFailed counts a job that failed for good after d, in total and for
+// name.
+func (c *Collector) RecordFailed(name string, d time.Duration) {
+	c.IncFailed()
+	j := c.job(name)
+	j.failed.Add(1)
+	j.observe(d)
+}
+
+// RecordRetried counts a retry attempt, in total and for name.
+func (c *Collector) RecordRetried(name string) {
+	c.IncRetried()
+	c.job(name).retried.Add(1)
+}
+
+// RecordDropped counts a dropped job, in total and for name.
+func (c *Collector) RecordDropped(name string) {
+	c.IncDropped()
+	c.job(name).dropped.Add(1)
+}
+
+// RecordRetryPredicateFailed counts a job refused by a retry predicate, in
+// total and for name. The job's failure is recorded separately.
+func (c *Collector) RecordRetryPredicateFailed(name string) {
+	c.IncRetryPredicatesFailed()
+	c.job(name).retryPredicatesFailed.Add(1)
+}
+
+// JobSnapshots returns the statistics of every job name recorded so far.
+// Only the Record methods update them; the Inc methods count totals only.
+func (c *Collector) JobSnapshots() map[string]JobSnapshot {
+	out := make(map[string]JobSnapshot)
+	c.jobs.Range(func(k, v any) bool {
+		j := v.(*jobCounters)
+		out[k.(string)] = JobSnapshot{
+			Enqueued:              j.enqueued.Load(),
+			Processed:             j.processed.Load(),
+			Failed:                j.failed.Load(),
+			Retried:               j.retried.Load(),
+			Dropped:               j.dropped.Load(),
+			RetryPredicatesFailed: j.retryPredicatesFailed.Load(),
+			TotalDuration:         time.Duration(j.totalNanos.Load()),
+			MaxDuration:           time.Duration(j.maxNanos.Load()),
+		}
+		return true
+	})
+	return out
 }

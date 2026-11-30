@@ -36,7 +36,7 @@ and no external service is required. With `WithStore`, jobs are saved to a
 - Per-attempt job timeout and per-submission retry overrides.
 - Config-level retry predicate to decide whether a given error is retryable.
 - Job panic recovery; a panicking job is treated as a failure.
-- Atomic, lock-free statistics snapshot via `Stats`: cumulative counters plus live `QueueDepth`, `Running` and `IdleWorkers` gauges.
+- Atomic, lock-free statistics snapshot via `Stats`: cumulative counters plus live `QueueDepth`, `Scheduled`, `Running` and `IdleWorkers` gauges, and per-job-name counters and durations via `JobStats`.
 - Optional structured JSON logging via `WithLogger`.
 - Graceful shutdown that drains running and queued jobs (plus `CloseWithMode(ctx, gokue.ImmediateMode)` for an immediate stop).
 - Optional persistence through `WithStore`: at-least-once delivery, leases and
@@ -566,6 +566,22 @@ Log lines are JSON with the zap production encoder, for example:
 {"level":"info","ts":1791817682.6266255,"msg":"dispatcher_close_started","mode":"drain"}
 ```
 
+### Statistics per job
+
+`Stats` gives totals for the queue. `JobStats` breaks the same counters down by
+job name, with the total and longest duration of finished jobs (from the first
+attempt to the final outcome, including retry backoff):
+
+```go
+for name, s := range q.JobStats() {
+	log.Printf("%s: %d ok, %d failed, %d retries, avg %v, max %v",
+		name, s.Processed, s.Failed, s.Retried, s.AvgDuration(), s.MaxDuration)
+}
+```
+
+Counts are kept in memory by the process that ran the jobs: on a persistent
+queue shared by several processes, each one reports only its own.
+
 ### Health checks
 
 `Queue.Health` reports whether the queue can take work: `ok`, `saturated`
@@ -669,6 +685,7 @@ mux.Handle("/admin/queue/", http.StripPrefix("/admin/queue", q.AdminHandler()))
 | Route | Response |
 | --- | --- |
 | `GET /stats` | `Stats()` as JSON |
+| `GET /stats/jobs` | `JobStats()` as JSON, keyed by job name; durations in nanoseconds |
 | `GET /dead?limit=N` | failed jobs (ID, name, attempts, times, `last_error`; no payload), oldest first; default limit 100, `0` for all |
 | `POST /dead/{id}/replay` | `Replay`; 204, or 404 unknown ID, 409 not failed or changed concurrently |
 

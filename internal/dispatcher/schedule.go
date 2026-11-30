@@ -77,11 +77,11 @@ func (d *Dispatcher) scheduler() {
 func (d *Dispatcher) abandon(t Task) {
 	d.releaseSlot(&t)
 	if t.attempt == 0 {
-		d.collector.IncDropped()
+		d.collector.RecordDropped(t.Name)
 		logger.LogJobAbandoned(d.logger, t.Name, 0, logger.ReasonDispatcherShutdown, 0)
 	} else {
-		d.collector.IncFailed()
 		duration := time.Since(t.firstStart)
+		d.collector.RecordFailed(t.Name, duration)
 		logger.LogJobAbandoned(d.logger, t.Name, t.attempt, logger.ReasonDispatcherShutdown, duration)
 		d.callHook(d.cfg.OnFailure, config.JobEvent{Name: t.Name, Attempt: t.attempt, Err: t.lastErr, Duration: duration})
 	}
