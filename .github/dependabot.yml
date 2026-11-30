@@ -28,6 +28,13 @@ updates:
     groups:
       go-deps:
         patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /otel
+    schedule:
+      interval: weekly
+    groups:
+      go-deps:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

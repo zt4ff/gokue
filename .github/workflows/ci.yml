@@ -63,6 +63,10 @@ jobs:
         working-directory: metrics/prometheus
         run: go vet ./...
 
+      - name: go vet (otel)
+        working-directory: otel
+        run: go vet ./...
+
       # Pinned so a new staticcheck release (which may require a newer Go)
       # cannot break CI. Bump deliberately.
       - name: Install staticcheck
@@ -88,6 +92,11 @@ jobs:
         working-directory: metrics/prometheus
         run: staticcheck ./...
 
+      - name: Run staticcheck (otel)
+        if: matrix.go == 'stable'
+        working-directory: otel
+        run: staticcheck ./...
+
       - name: Test with race detector
         run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
@@ -105,6 +114,10 @@ jobs:
 
       - name: Test with race detector (metrics/prometheus)
         working-directory: metrics/prometheus
+        run: go test -count=1 -race ./...
+
+      - name: Test with race detector (otel)
+        working-directory: otel
         run: go test -count=1 -race ./...
 
       - name: Run examples
@@ -149,6 +162,10 @@ jobs:
         with:
           version: v2.15.0
           working-directory: metrics/prometheus
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: otel
 
   vulncheck:
     name: govulncheck
@@ -165,6 +182,9 @@ jobs:
         run: govulncheck ./...
       - name: Run govulncheck (metrics/prometheus)
         working-directory: metrics/prometheus
+        run: govulncheck ./...
+      - name: Run govulncheck (otel)
+        working-directory: otel
         run: govulncheck ./...
       # Informational: fixes for the MongoDB driver's indirect dependencies
       # need Go 1.25, above the module's minimum.

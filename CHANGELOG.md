@@ -16,6 +16,11 @@ packages are covered by the compatibility promise.
 - `metrics/prometheus`: a Prometheus collector in its own module
   (`github.com/zt4ff/gokue/metrics/prometheus/v2`) that exports `Stats` and
   `JobStats` as `gokue_*` metrics labelled by job name (#46).
+- `WithMiddleware` wraps every job attempt (`gokue.Middleware`,
+  `gokue.ProcessFunc`, `gokue.Attempt`) for tracing, logging or metrics (#46).
+- `otel`: OpenTelemetry module (`github.com/zt4ff/gokue/otel/v2`) with a span
+  per job attempt (`Middleware`) and observable metrics for `Stats` and
+  `JobStats` (`RegisterMetrics`) (#46).
 - `backend/storetest`: a conformance test suite for `backend.JobStore`
   implementations, run by `MemoryStore` and the MongoDB store. It replaces
   their duplicated contract tests (#32).

@@ -122,6 +122,8 @@ type Dispatcher struct {
 	cfg config.Config
 	// collector tracks execution statistics.
 	collector *stats.Collector
+	// process runs one attempt through the configured middleware.
+	process config.ProcessFunc
 	// running is the number of tasks currently executing (live gauge).
 	running atomic.Int64
 	// liveWorkers is the number of worker goroutines still running (live gauge).
@@ -191,6 +193,7 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 		quit:      make(chan struct{}),
 		closing:   make(chan struct{}),
 	}
+	d.process = d.buildProcess()
 
 	if cfg.Store != nil {
 		d.store = cfg.Store
@@ -572,7 +575,7 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 
 	logger.LogJobProcessing(d.logger, task.Name, attempt+1)
 
-	err := runJob(task.ctx, task.Name, task.Job, d.cfg.JobTimeout)
+	err := d.runAttempt(task, attempt+1)
 	var panicErr *PanicError
 	if errors.As(err, &panicErr) {
 		logger.LogJobPanic(d.logger, task.Name, attempt+1, panicErr.Value, panicErr.Stack)
@@ -609,6 +612,34 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 	logger.LogJobFailure(d.logger, task.Name, attempt+1, err, duration)
 	d.callHook(d.cfg.OnFailure, config.JobEvent{Name: task.Name, Attempt: attempt + 1, Err: err, Duration: duration})
 	return outcomeFailed, 0, err
+}
+
+// buildProcess chains the configured middleware around runJob.
+func (d *Dispatcher) buildProcess() config.ProcessFunc {
+	p := func(ctx context.Context, a config.Attempt) error {
+		return runJob(ctx, a.Name, a.Job, d.cfg.JobTimeout)
+	}
+	for i := len(d.cfg.Middleware) - 1; i >= 0; i-- {
+		if mw := d.cfg.Middleware[i]; mw != nil {
+			p = mw(p)
+		}
+	}
+	return p
+}
+
+// runAttempt runs one attempt through the middleware chain. A panic in
+// middleware is returned as a *PanicError, like a panic in the job.
+func (d *Dispatcher) runAttempt(task Task, number int) (err error) {
+	ctx := task.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = &PanicError{Job: task.Name, Value: recovered, Stack: debug.Stack()}
+		}
+	}()
+	return d.process(ctx, config.Attempt{Name: task.Name, Number: number, Job: task.Job})
 }
 
 // callHook invokes a lifecycle hook, recovering from panics so a faulty hook

@@ -34,6 +34,8 @@ breaking changes to them need a new major version (and module path suffix, e.g.
   `backend/postgres/vX.Y.Z`.
 - `metrics/prometheus`, a separate Go module in the same way so the core does
   not depend on the Prometheus client. Tags are `metrics/prometheus/vX.Y.Z`.
+- `otel`, a separate Go module in the same way so the core does not depend on
+  OpenTelemetry. Tags are `otel/vX.Y.Z`.
 
 `internal/dispatcher` and `internal/logger` are implementation details and may
 change in any release. New user-facing behaviour should be exposed through

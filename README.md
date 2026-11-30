@@ -487,6 +487,27 @@ q, err := gokue.NewQueue(
 )
 ```
 
+### Middleware
+
+`WithMiddleware` wraps every attempt of every job, for tracing, logging or
+metrics. A middleware receives the job's context and a `gokue.Attempt`
+(`Name`, `Number`, `Job`) and must call `next`. Returning a non-nil error
+fails the attempt. The first middleware is the outermost. For in-memory
+queues the context carries the values of the context passed to `Submit`, so a
+trace started by the caller continues into the job; persistent queues start
+each attempt from `context.Background()`.
+
+```go
+q, err := gokue.NewQueue(gokue.WithMiddleware(func(next gokue.ProcessFunc) gokue.ProcessFunc {
+	return func(ctx context.Context, a gokue.Attempt) error {
+		start := time.Now()
+		err := next(ctx, a)
+		log.Printf("%s attempt %d took %s: %v", a.Name, a.Number, time.Since(start), err)
+		return err
+	}
+}))
+```
+
 ### Graceful shutdown
 
 `Close` rejects new submissions and waits for running, queued and delayed jobs
@@ -624,6 +645,45 @@ sum by (job) (rate(gokue_job_duration_seconds_total[5m]))
 # Backlog
 gokue_queue_depth + gokue_jobs_scheduled
 ```
+
+### OpenTelemetry
+
+`otel` is a separate module, so the core module does not depend on
+OpenTelemetry:
+
+```
+go get github.com/zt4ff/gokue/otel/v2@latest
+```
+
+```go
+import gokueotel "github.com/zt4ff/gokue/otel/v2"
+
+q, err := gokue.NewQueue(gokue.WithMiddleware(gokueotel.Middleware()))
+// ...
+reg, err := gokueotel.RegisterMetrics(q)
+defer reg.Unregister()
+```
+
+`Middleware` starts a consumer span named `process <job name>` for each
+attempt, with `gokue.job.name` and `gokue.job.attempt` attributes. A failed
+attempt records the error and sets the span status to Error. On in-memory
+queues the span is a child of the span in the context passed to `Submit`.
+Persistent queues start a new trace, because the submitting context is not
+stored. The job receives the span's context, so spans it starts nest under the
+attempt.
+
+`RegisterMetrics` reports `Stats` and `JobStats` as observable instruments
+each time metrics are collected:
+
+- **Counters with `gokue.job.name`:** `gokue.jobs.enqueued`,
+  `.processed`, `.failed`, `.retried`, `.dropped`,
+  `.retry_predicate_failed`, and `gokue.job.duration` (seconds).
+- **Gauges:** `gokue.job.duration.max` (with `gokue.job.name`),
+  `gokue.queue.depth`, `gokue.jobs.scheduled`, `gokue.jobs.running` and
+  `gokue.workers.idle`.
+
+Both use the global providers unless you pass `WithTracerProvider` or
+`WithMeterProvider`.
 
 ### Health checks
 
@@ -843,6 +903,7 @@ func TestConformance(t *testing.T) {
 | `WithShutdownTimeout` | `time.Duration` | `10s` | Bounds `Close` when its context has no deadline. `0` waits indefinitely. |
 | `WithRetryPredicate` | `func(error) bool` | `nil` | Retry a failed job only when it returns `true`. |
 | `WithOnSuccess` / `WithOnFailure` / `WithOnRetry` | `func(gokue.JobEvent)` | `nil` | Lifecycle hooks; see [Lifecycle hooks](#lifecycle-hooks). |
+| `WithMiddleware` | `...gokue.Middleware` | none | Wraps every job attempt; see [Middleware](#middleware). |
 | `WithStore` | `backend.JobStore`, `*backend.Codec` | in-memory | Saves jobs to the store; see [Persistent queues](#persistent-queues). Both arguments are required. |
 | `WithLease` | `time.Duration` | `5m` | With `WithStore`: time without a heartbeat before a claimed job is run again. Must be `> 0`. |
 | `WithPollInterval` | `time.Duration` | `1s` | With `WithStore`: how often idle workers check the store. Must be `> 0`. |

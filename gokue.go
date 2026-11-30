@@ -219,6 +219,28 @@ func WithOnRetry(hook func(JobEvent)) Option {
 	}
 }
 
+// Attempt describes one attempt of a job, passed to middleware.
+type Attempt = config.Attempt
+
+// ProcessFunc runs one attempt of a job.
+type ProcessFunc = config.ProcessFunc
+
+// Middleware wraps every attempt of every job, for tracing, logging or
+// metrics. It runs on the worker goroutine. ctx is the job's context; for
+// in-memory queues it carries the values of the context passed to Submit, so
+// a trace started by the caller continues into the job. The job timeout
+// applies inside next, and a panic in the job reaches the middleware as a
+// *PanicError.
+type Middleware = config.Middleware
+
+// WithMiddleware returns an Option that wraps every job attempt in mw. The
+// first middleware is the outermost; repeated calls append.
+func WithMiddleware(mw ...Middleware) Option {
+	return func(target *config.Config) {
+		target.Middleware = append(target.Middleware, mw...)
+	}
+}
+
 // WithStore returns an Option that makes the queue persistent. Submit saves
 // each job to store (encoded with codec) and workers claim jobs from it, so
 // jobs left unfinished by a crash or restart run again: delivery is at least
