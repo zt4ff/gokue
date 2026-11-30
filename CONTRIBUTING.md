@@ -28,6 +28,8 @@ breaking changes to them need a new major version (and module path suffix, e.g.
   `GOKUE_MONGODB_URI` (e.g. `mongodb://localhost:27017`) to include the
   integration tests against a real server. It is released
   with its own tags, `backend/mongodb/vX.Y.Z`.
+- `otel`, a separate Go module in the same way so the core does not depend on
+  OpenTelemetry. Tags are `otel/vX.Y.Z`.
 
 `internal/dispatcher` and `internal/logger` are implementation details and may
 change in any release. New user-facing behaviour should be exposed through

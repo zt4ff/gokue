@@ -13,6 +13,11 @@ packages are covered by the compatibility promise.
   total and maximum duration of finished jobs, also served by the admin
   handler at `GET /stats/jobs`. `stats.Collector` gains `Record*` methods that
   update both the totals and the per-name counters (#3).
+- `WithMiddleware` wraps every job attempt (`gokue.Middleware`,
+  `gokue.ProcessFunc`, `gokue.Attempt`) for tracing, logging or metrics (#46).
+- `otel`: OpenTelemetry module (`github.com/zt4ff/gokue/otel/v2`) with a span
+  per job attempt (`Middleware`) and observable metrics for `Stats` and
+  `JobStats` (`RegisterMetrics`) (#46).
 
 ## [2.3.0] - 2026-11-27
 

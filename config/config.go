@@ -2,6 +2,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/zt4ff/gokue/v2/backend"
 	"github.com/zt4ff/gokue/v2/internal/logger"
+	"github.com/zt4ff/gokue/v2/job"
 )
 
 // Memory Type
@@ -115,6 +117,9 @@ type Config struct {
 	OnSuccess func(JobEvent)
 	OnFailure func(JobEvent)
 	OnRetry   func(JobEvent)
+	// Middleware wraps every attempt of every job, first element outermost.
+	// Use gokue.WithMiddleware to append to it.
+	Middleware []Middleware
 	// Store, when set, makes the queue persistent: jobs are saved to Store on
 	// submit and workers claim them from it. Codec is required with Store and
 	// every submitted job type must be registered in it. QueueSize is ignored.
@@ -148,6 +153,24 @@ type JobEvent struct {
 	// RetryDelay is the delay before the next attempt; set only for OnRetry.
 	RetryDelay time.Duration
 }
+
+// Attempt describes one attempt of a job, passed to middleware.
+type Attempt struct {
+	// Name is the job name.
+	Name string
+	// Number is the 1-based attempt number.
+	Number int
+	// Job is the job being run.
+	Job job.Job
+}
+
+// ProcessFunc runs one attempt of a job.
+type ProcessFunc func(ctx context.Context, a Attempt) error
+
+// Middleware wraps the attempts of every job. It must call next to run the
+// job and should return next's error unchanged unless it means to change the
+// outcome: a non-nil error is a failed attempt and is retried as usual.
+type Middleware func(next ProcessFunc) ProcessFunc
 
 // Default returns a Config with sensible default values.
 func Default() Config {

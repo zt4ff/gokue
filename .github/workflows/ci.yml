@@ -44,6 +44,10 @@ jobs:
         working-directory: backend/mongodb
         run: go vet ./...
 
+      - name: go vet (otel)
+        working-directory: otel
+        run: go vet ./...
+
       # Pinned so a new staticcheck release (which may require a newer Go)
       # cannot break CI. Bump deliberately.
       - name: Install staticcheck
@@ -59,6 +63,11 @@ jobs:
         working-directory: backend/mongodb
         run: staticcheck ./...
 
+      - name: Run staticcheck (otel)
+        if: matrix.go == 'stable'
+        working-directory: otel
+        run: staticcheck ./...
+
       - name: Test with race detector
         run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
@@ -66,6 +75,10 @@ jobs:
         working-directory: backend/mongodb
         env:
           GOKUE_MONGODB_URI: mongodb://localhost:27017
+        run: go test -count=1 -race ./...
+
+      - name: Test with race detector (otel)
+        working-directory: otel
         run: go test -count=1 -race ./...
 
       - name: Run examples
@@ -102,6 +115,10 @@ jobs:
         with:
           version: v2.15.0
           working-directory: backend/mongodb
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: otel
 
   vulncheck:
     name: govulncheck
@@ -115,6 +132,9 @@ jobs:
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
       - name: Run govulncheck
+        run: govulncheck ./...
+      - name: Run govulncheck (otel)
+        working-directory: otel
         run: govulncheck ./...
       # Informational: fixes for the MongoDB driver's indirect dependencies
       # need Go 1.25, above the module's minimum.
