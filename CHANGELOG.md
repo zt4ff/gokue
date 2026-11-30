@@ -16,6 +16,9 @@ packages are covered by the compatibility promise.
 - `metrics/prometheus`: a Prometheus collector in its own module
   (`github.com/zt4ff/gokue/metrics/prometheus/v2`) that exports `Stats` and
   `JobStats` as `gokue_*` metrics labelled by job name (#46).
+- `backend/storetest`: a conformance test suite for `backend.JobStore`
+  implementations, run by `MemoryStore` and the MongoDB store. It replaces
+  their duplicated contract tests (#32).
 
 ## [2.3.0] - 2026-11-27
 
