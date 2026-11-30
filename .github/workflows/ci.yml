@@ -29,6 +29,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -42,6 +53,10 @@ jobs:
       # backend/mongodb is a separate module; ./... above does not cover it.
       - name: go vet (backend/mongodb)
         working-directory: backend/mongodb
+        run: go vet ./...
+
+      - name: go vet (backend/postgres)
+        working-directory: backend/postgres
         run: go vet ./...
 
       - name: go vet (metrics/prometheus)
@@ -63,6 +78,11 @@ jobs:
         working-directory: backend/mongodb
         run: staticcheck ./...
 
+      - name: Run staticcheck (backend/postgres)
+        if: matrix.go == 'stable'
+        working-directory: backend/postgres
+        run: staticcheck ./...
+
       - name: Run staticcheck (metrics/prometheus)
         if: matrix.go == 'stable'
         working-directory: metrics/prometheus
@@ -75,6 +95,12 @@ jobs:
         working-directory: backend/mongodb
         env:
           GOKUE_MONGODB_URI: mongodb://localhost:27017
+        run: go test -count=1 -race ./...
+
+      - name: Test with race detector (backend/postgres)
+        working-directory: backend/postgres
+        env:
+          GOKUE_POSTGRES_URI: postgres://postgres:postgres@localhost:5432/postgres
         run: go test -count=1 -race ./...
 
       - name: Test with race detector (metrics/prometheus)
@@ -118,6 +144,10 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+          working-directory: backend/postgres
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
           working-directory: metrics/prometheus
 
   vulncheck:
@@ -141,4 +171,11 @@ jobs:
       - name: Run govulncheck (backend/mongodb)
         continue-on-error: true
         working-directory: backend/mongodb
+        run: govulncheck ./...
+
+      # Informational, like backend/mongodb: fixes for pgx's indirect
+      # dependencies need a Go version above the module's minimum.
+      - name: Run govulncheck (backend/postgres)
+        continue-on-error: true
+        working-directory: backend/postgres
         run: govulncheck ./...

@@ -40,8 +40,8 @@ and no external service is required. With `WithStore`, jobs are saved to a
 - Optional structured JSON logging via `WithLogger`.
 - Graceful shutdown that drains running and queued jobs (plus `CloseWithMode(ctx, gokue.ImmediateMode)` for an immediate stop).
 - Optional persistence through `WithStore`: at-least-once delivery, leases and
-  crash recovery on top of a `backend.JobStore` (in-memory and MongoDB stores
-  are included).
+  crash recovery on top of a `backend.JobStore` (in-memory, MongoDB and
+  PostgreSQL stores are included).
 
 ## Why gokue?
 
@@ -91,11 +91,12 @@ go get github.com/zt4ff/gokue/v2@latest
 
 Requires Go **1.22.2** or newer (the version declared in `go.mod`).
 
-The MongoDB store is a separate module, so the core module does not pull in the
-MongoDB driver. Add it only if you use it:
+The MongoDB and PostgreSQL stores are separate modules, so the core module does
+not pull in their drivers. Add the one you use:
 
 ```
 go get github.com/zt4ff/gokue/backend/mongodb/v2@latest
+go get github.com/zt4ff/gokue/backend/postgres/v2@latest
 ```
 
 ## Quick start
@@ -237,7 +238,8 @@ type JobStore interface {
 ```
 
 `backend.MemoryStore` implements it in memory, `backend.Codec` serializes jobs to
-and from JSON payloads, and `backend/mongodb` provides a MongoDB-backed store.
+and from JSON payloads, and `backend/mongodb` and `backend/postgres` provide
+MongoDB- and PostgreSQL-backed stores.
 Pass a store and a codec to `gokue.WithStore` to make a queue persistent; see
 [Persistent queues](#persistent-queues).
 
@@ -651,7 +653,7 @@ codec := backend.NewCodec()
 if err := codec.Register("", EmailJob{}); err != nil { // every job type you submit
 	log.Fatal(err)
 }
-store := backend.NewMemoryStore() // or a mongodb.MongoJobStore
+store := backend.NewMemoryStore() // or a mongodb.MongoJobStore or postgres.Store
 
 q, err := gokue.NewQueue(
 	gokue.WithStore(store, codec),
@@ -713,6 +715,30 @@ The design is described in
 [ADR 0001](docs/adr/0001-persistent-queue.md), and
 [examples/persistence](examples/persistence/main.go) shows a second queue
 running the jobs a first one left in the store.
+
+### PostgreSQL store
+
+`backend/postgres` stores jobs in a PostgreSQL table through
+[pgx](https://github.com/jackc/pgx). `Claim` uses `FOR UPDATE SKIP LOCKED`, so
+queues in many processes can share one table without claiming the same job.
+
+```go
+import "github.com/zt4ff/gokue/backend/postgres/v2"
+
+store, err := postgres.Open(ctx, "postgres://user:pass@localhost:5432/app") // owns its pool
+// or postgres.New(pool) to share a *pgxpool.Pool; Close then leaves the pool open
+if err != nil {
+	log.Fatal(err)
+}
+if err := store.Migrate(ctx); err != nil { // CREATE TABLE / INDEX IF NOT EXISTS
+	log.Fatal(err)
+}
+q, err := gokue.NewQueue(gokue.WithStore(store, codec))
+```
+
+The table is `gokue_jobs` unless you pass `postgres.WithTable("schema.table")`.
+`Migrate` creates it with a partial index on pending jobs; run it at startup or
+copy its SQL into your own migrations.
 
 ### Admin endpoints
 
@@ -798,7 +824,7 @@ func TestConformance(t *testing.T) {
 }
 ```
 
-`MemoryStore` and the MongoDB store both run this suite.
+`MemoryStore`, the MongoDB store and the PostgreSQL store all run this suite.
 
 ## Configuration reference
 
@@ -889,6 +915,7 @@ Invalid per-submission values make `Submit`/`TrySubmit` return a wrapped
   | In-memory (default) | at most once | the process exits with jobs queued or running | never (retries aside) |
   | `WithStore` + `MemoryStore` | at least once within the process | the process exits | a job stops renewing its lease while still running |
   | `WithStore` + `mongodb.MongoJobStore` | at least once | MongoDB loses the record | the process dies after the job ran but before its outcome was saved, or a job stops renewing its lease |
+  | `WithStore` + `postgres.Store` | at least once | PostgreSQL loses the row | the process dies after the job ran but before its outcome was saved, or a job stops renewing its lease |
 
   The rest of this list describes the in-memory queue; see
   [Persistent queues](#persistent-queues) for the differences.
@@ -924,6 +951,14 @@ runs them against `mongo:7`:
 ```
 docker run -d -p 27017:27017 mongo:7
 cd backend/mongodb && GOKUE_MONGODB_URI=mongodb://localhost:27017 go test -race ./...
+```
+
+`backend/postgres` works the same way with `GOKUE_POSTGRES_URI`; CI runs it
+against `postgres:16`:
+
+```
+docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16
+cd backend/postgres && GOKUE_POSTGRES_URI=postgres://postgres:postgres@localhost:5432/postgres go test -race ./...
 ```
 
 CI runs `go vet`, `staticcheck`, and `go test -count=1 -race ./...` on the
@@ -981,7 +1016,8 @@ Available now:
   recovery.
 - A benchmark suite with published numbers (see [Benchmarks](#benchmarks)).
 - Persistence package: `backend.JobStore`, `backend.MemoryStore`,
-  `backend.Codec`, and the MongoDB connection/store in `backend/mongodb`.
+  `backend.Codec`, the MongoDB connection/store in `backend/mongodb`, and the
+  PostgreSQL store in `backend/postgres`.
 
 Not yet available (see [`ROADMAP.md`](ROADMAP.md)):
 

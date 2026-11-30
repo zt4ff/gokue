@@ -15,6 +15,13 @@ updates:
       go-deps:
         patterns: ["*"]
   - package-ecosystem: gomod
+    directory: /backend/postgres
+    schedule:
+      interval: weekly
+    groups:
+      go-deps:
+        patterns: ["*"]
+  - package-ecosystem: gomod
     directory: /metrics/prometheus
     schedule:
       interval: weekly
