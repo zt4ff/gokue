@@ -28,6 +28,10 @@ breaking changes to them need a new major version (and module path suffix, e.g.
   `GOKUE_MONGODB_URI` (e.g. `mongodb://localhost:27017`) to include the
   integration tests against a real server. It is released
   with its own tags, `backend/mongodb/vX.Y.Z`.
+- `backend/postgres`, a separate Go module in the same way, tested against a
+  real server when `GOKUE_POSTGRES_URI` is set (e.g.
+  `postgres://postgres:postgres@localhost:5432/postgres`). Tags are
+  `backend/postgres/vX.Y.Z`.
 
 `internal/dispatcher` and `internal/logger` are implementation details and may
 change in any release. New user-facing behaviour should be exposed through
@@ -43,7 +47,8 @@ change in any release. New user-facing behaviour should be exposed through
   go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
   ```
 
-The MongoDB backend tests do not need a running MongoDB server.
+The MongoDB and PostgreSQL backend tests skip their integration tests unless a
+server URI is set, so they do not need a running server.
 
 ## Before opening a pull request
 
