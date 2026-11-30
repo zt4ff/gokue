@@ -21,6 +21,10 @@ packages are covered by the compatibility promise.
 - `backend/storetest`: a conformance test suite for `backend.JobStore`
   implementations, run by `MemoryStore` and the MongoDB store. It replaces
   their duplicated contract tests (#32).
+- `backend/postgres`: a PostgreSQL `JobStore` in its own module
+  (`github.com/zt4ff/gokue/backend/postgres/v2`) using pgx and
+  `FOR UPDATE SKIP LOCKED` claims, with `Open`, `New`, `WithTable` and
+  `Migrate`. It passes `backend/storetest` against PostgreSQL 16 in CI (#32).
 
 ## [2.3.0] - 2026-11-27
 
