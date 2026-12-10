@@ -24,6 +24,9 @@ packages are covered by the compatibility promise.
   `ErrCancelled`. Persistent queues mark the record `cancelled`, including
   for jobs running in another process. New `Cancelled` counters in `Stats`
   and `JobStats`, and `backend.StatusCancelled` (#36).
+- Typed jobs: `TypedJob[T]`, `TypedFunc[T]`, `EnqueueTyped` and
+  `TryEnqueueTyped` return a `*Future[T]` whose `Wait` returns the job's
+  result without type assertions. In-memory queues only (#43).
 
 ### Changed
 

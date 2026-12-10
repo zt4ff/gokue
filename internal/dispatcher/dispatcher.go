@@ -296,6 +296,9 @@ func (d *Dispatcher) Resize(n int) error {
 	return nil
 }
 
+// Persistent reports whether the dispatcher keeps jobs in a store.
+func (d *Dispatcher) Persistent() bool { return d.store != nil }
+
 // Workers is the worker count set by NewDispatcher or the last Resize.
 func (d *Dispatcher) Workers() int {
 	d.resizeMu.Lock()
