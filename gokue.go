@@ -255,6 +255,26 @@ func WithMiddleware(mw ...Middleware) Option {
 	}
 }
 
+// Limit caps how many attempts of one job name run at once (Concurrency) and
+// how many start per second (Rate, with Burst). Zero fields are not limited.
+type Limit = config.Limit
+
+// WithLimit returns an Option that applies l to every attempt of jobs named
+// name. A job held back by its limit stays queued, so it still uses a queue
+// slot, and the worker moves on to other jobs instead of waiting. Limits are
+// per process: with a shared Store, each process enforces its own.
+// Calling WithLimit again for the same name replaces the earlier limit.
+func WithLimit(name string, l Limit) Option {
+	return func(target *config.Config) {
+		limits := make(map[string]config.Limit, len(target.Limits)+1)
+		for k, v := range target.Limits {
+			limits[k] = v
+		}
+		limits[name] = l
+		target.Limits = limits
+	}
+}
+
 // WithStore returns an Option that makes the queue persistent. Submit saves
 // each job to store (encoded with codec) and workers claim jobs from it, so
 // jobs left unfinished by a crash or restart run again: delivery is at least

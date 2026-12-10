@@ -235,6 +235,15 @@ func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 	default:
 	}
 
+	if d.limits.limited(string(rec.Name)) {
+		ok, at := d.limits.check(string(rec.Name), time.Now(), true)
+		if !ok {
+			d.deferLimited(c, at)
+			return
+		}
+		defer d.limits.release(string(rec.Name))
+	}
+
 	// Each claim is one attempt; Attempts counts them, including this one.
 	task := Task{Name: string(rec.Name), SubmittedAt: rec.CreatedAt, ctx: context.Background(), firstStart: time.Now()}
 	if rec.Attempts > 0 {
@@ -289,6 +298,34 @@ func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 		finish(backend.StatusFailed, jobErr)
 	}
 }
+
+// deferLimited gives back a claimed record held back by its job's limit, to
+// be claimed again at retryAt, or shortly if it waits for a running attempt.
+// The claim did not start an attempt, so it is not counted.
+func (d *Dispatcher) deferLimited(c *claimed, retryAt time.Time) {
+	wait := limitPoll
+	if d.cfg.PollInterval < wait {
+		wait = d.cfg.PollInterval
+	}
+	if !retryAt.IsZero() {
+		wait = time.Until(retryAt)
+	}
+	runAt := time.Now().Add(wait).UTC()
+	if d.write(c, "defer", func(r *backend.JobRecord) {
+		r.Status = backend.StatusPending
+		r.StartedAt = nil
+		r.RunAt = &runAt
+		if r.Attempts > 0 {
+			r.Attempts--
+		}
+	}) {
+		d.wakeAfter(wait)
+	}
+}
+
+// limitPoll is the longest a persistent job held back by a concurrency limit
+// waits before it is claimed again.
+const limitPoll = 50 * time.Millisecond
 
 // reaper returns records whose lease expired (their worker died) to pending,
 // once at start and then every Lease/2 until Close is called.

@@ -78,6 +78,46 @@ func popLast(h *[]Task) Task {
 type queues struct {
 	delayed delayHeap
 	ready   readyHeap
+	// parked holds ready tasks held back by their job's limit, by name.
+	parked map[string][]Task
+}
+
+// limit parks ready tasks whose limit does not allow another attempt now,
+// returns parked tasks whose limit allows one again to the ready queue, and
+// reports the earliest time a rate limit frees up (zero if none).
+func (d *Dispatcher) limit(q *queues, now time.Time) time.Time {
+	if d.limits == nil {
+		return time.Time{}
+	}
+	var wake time.Time
+	note := func(at time.Time) {
+		if !at.IsZero() && (wake.IsZero() || at.Before(wake)) {
+			wake = at
+		}
+	}
+	for name, ts := range q.parked {
+		if ok, at := d.limits.check(name, now, false); !ok {
+			note(at)
+			continue
+		}
+		for _, t := range ts {
+			heap.Push(&q.ready, t)
+		}
+		delete(q.parked, name)
+	}
+	for len(q.ready) > 0 {
+		name := q.ready[0].Name
+		ok, at := d.limits.check(name, now, false)
+		if ok {
+			break
+		}
+		note(at)
+		if q.parked == nil {
+			q.parked = make(map[string][]Task)
+		}
+		q.parked[name] = append(q.parked[name], heap.Pop(&q.ready).(Task))
+	}
+	return wake
 }
 
 // accept files t as delayed or ready.
@@ -106,33 +146,50 @@ func (d *Dispatcher) scheduler() {
 	defer d.wg.Done()
 	var q queues
 	for {
-		d.promote(&q, time.Now())
+		now := time.Now()
+		d.promote(&q, now)
+		wakeAt := d.limit(&q, now)
+		if len(q.delayed) > 0 && (wakeAt.IsZero() || q.delayed[0].RunAt.Before(wakeAt)) {
+			wakeAt = q.delayed[0].RunAt
+		}
 
 		var out chan Task
 		var next Task
 		if len(q.ready) > 0 {
 			out, next = d.due, q.ready[0]
+			// Taken before the hand-off, so the worker cannot release it
+			// first; refunded if the hand-off does not happen.
+			d.limits.check(next.Name, now, true)
 		}
 		var wake <-chan time.Time
 		var timer *time.Timer
-		if len(q.delayed) > 0 {
-			timer = time.NewTimer(time.Until(q.delayed[0].RunAt))
+		if !wakeAt.IsZero() {
+			timer = time.NewTimer(time.Until(wakeAt))
 			wake = timer.C
 		}
 
+		handed := false
 		select {
 		case t := <-d.schedule:
 			d.accept(&q, t)
 		case out <- next:
+			handed = true
 			t := heap.Pop(&q.ready).(Task)
 			d.count(&t, gaugeNone)
 		case <-wake:
+		case <-d.nudge:
 		case <-d.quit:
 			if timer != nil {
 				timer.Stop()
 			}
+			if out != nil {
+				d.limits.refund(next.Name)
+			}
 			d.dropAll(&q)
 			return
+		}
+		if out != nil && !handed {
+			d.limits.refund(next.Name)
 		}
 		if timer != nil {
 			timer.Stop()
@@ -142,13 +199,17 @@ func (d *Dispatcher) scheduler() {
 
 // dropAll abandons every task the scheduler holds.
 func (d *Dispatcher) dropAll(q *queues) {
-	for _, h := range [][]Task{q.delayed, q.ready} {
+	held := [][]Task{q.delayed, q.ready}
+	for _, ts := range q.parked {
+		held = append(held, ts)
+	}
+	for _, h := range held {
 		for _, t := range h {
 			d.count(&t, gaugeNone)
 			d.abandon(t)
 		}
 	}
-	q.delayed, q.ready = nil, nil
+	q.delayed, q.ready, q.parked = nil, nil, nil
 }
 
 // abandon gives up on a task during shutdown. A retry counts as failed, as

@@ -157,6 +157,10 @@ type Dispatcher struct {
 	queued    atomic.Int64
 	// seq numbers accepted tasks.
 	seq atomic.Uint64
+	// limits enforces per-job-name limits; nil when none are configured.
+	limits *limiters
+	// nudge tells the scheduler a limited attempt finished.
+	nudge chan struct{}
 	// work counts accepted in-memory tasks that have not finished.
 	work sync.WaitGroup
 	// quit is closed when the dispatcher shuts down, interrupting in-progress retry sleeps.
@@ -215,6 +219,10 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 		closing:   make(chan struct{}),
 	}
 	d.process = d.buildProcess()
+	d.limits = newLimiters(cfg.Limits)
+	if d.limits != nil {
+		d.nudge = make(chan struct{}, 1)
+	}
 
 	if cfg.Store != nil {
 		d.store = cfg.Store
@@ -542,6 +550,7 @@ func (d *Dispatcher) worker(stop <-chan struct{}) {
 		}
 		select {
 		case <-d.quit:
+			d.endLimited(task.Name)
 			d.abandon(task)
 			continue
 		default:
@@ -561,6 +570,7 @@ func (d *Dispatcher) run(task Task) {
 		task.firstStart = time.Now()
 	}
 	result, delay, err := d.safeExecute(task)
+	d.endLimited(task.Name)
 	if result != outcomeRetry {
 		d.work.Done()
 		return

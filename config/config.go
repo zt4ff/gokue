@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"time"
 
@@ -135,6 +136,22 @@ type Config struct {
 	// Logger enables structured logging for the queue. When nil, logging is disabled.
 	// Use gokue.WithLogger to set it.
 	Logger logger.Logger
+	// Limits caps how many jobs of a name run at once and how often they
+	// start, keyed by job name. Use gokue.WithLimit to set one.
+	Limits map[string]Limit
+}
+
+// Limit caps one job name. A zero field means no limit of that kind.
+type Limit struct {
+	// Concurrency is the most attempts of the job that run at the same time
+	// in this process.
+	Concurrency int
+	// Rate is the most attempts of the job started per second in this
+	// process, on average.
+	Rate float64
+	// Burst is how many attempts may start at once before Rate applies.
+	// Values below 1 mean 1. Only used with Rate.
+	Burst int
 }
 
 // ErrInvalidConfig is an error where config for a queue is invalid.
@@ -248,5 +265,27 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("%w: max retry delay cannot be negative", ErrInvalidConfig)
 	}
 
+	for name, l := range c.Limits {
+		if err := l.validate(name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (l Limit) validate(name string) error {
+	switch {
+	case name == "":
+		return fmt.Errorf("%w: limit needs a job name", ErrInvalidConfig)
+	case l.Concurrency < 0:
+		return fmt.Errorf("%w: limit for %q: concurrency cannot be negative", ErrInvalidConfig, name)
+	case l.Rate < 0 || math.IsNaN(l.Rate) || math.IsInf(l.Rate, 0):
+		return fmt.Errorf("%w: limit for %q: rate must be a finite number >= 0", ErrInvalidConfig, name)
+	case l.Burst < 0:
+		return fmt.Errorf("%w: limit for %q: burst cannot be negative", ErrInvalidConfig, name)
+	case l.Concurrency == 0 && l.Rate == 0:
+		return fmt.Errorf("%w: limit for %q sets neither concurrency nor rate", ErrInvalidConfig, name)
+	}
 	return nil
 }
