@@ -3,7 +3,7 @@ module github.com/zt4ff/gokue/backend/postgres/v2
 go 1.22.2
 
 require (
-	github.com/jackc/pgx/v5 v5.7.2
+	github.com/jackc/pgx/v5 v5.7.4
 	github.com/zt4ff/gokue/v2 v2.3.0
 )
 
