@@ -2,7 +2,7 @@ module github.com/zt4ff/gokue/metrics/prometheus/v2
 
 go 1.22.2
 
-require github.com/zt4ff/gokue/v2 v2.3.0
+require github.com/zt4ff/gokue/v2 v2.4.0
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect

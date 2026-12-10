@@ -3,7 +3,7 @@ module github.com/zt4ff/gokue/otel/v2
 go 1.22.2
 
 require (
-	github.com/zt4ff/gokue/v2 v2.3.0
+	github.com/zt4ff/gokue/v2 v2.4.0
 	go.opentelemetry.io/otel v1.35.0
 	go.opentelemetry.io/otel/metric v1.35.0
 	go.opentelemetry.io/otel/sdk v1.35.0
