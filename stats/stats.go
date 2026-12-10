@@ -21,13 +21,15 @@ type Collector struct {
 	dropped atomic.Uint64
 	// retryPredicatesFailed counts the number of jobs that failed a retry predicate function.
 	retryPredicatesFailed atomic.Uint64
+	// cancelled counts the number of jobs cancelled before they finished.
+	cancelled atomic.Uint64
 	// jobs maps a job name to its *jobCounters.
 	jobs sync.Map
 }
 
 type jobCounters struct {
-	enqueued, processed, failed, retried, dropped, retryPredicatesFailed atomic.Uint64
-	totalNanos, maxNanos                                                 atomic.Int64
+	enqueued, processed, failed, retried, dropped, retryPredicatesFailed, cancelled atomic.Uint64
+	totalNanos, maxNanos                                                            atomic.Int64
 }
 
 func (c *Collector) job(name string) *jobCounters {
@@ -58,6 +60,7 @@ type JobSnapshot struct {
 	Retried               uint64
 	Dropped               uint64
 	RetryPredicatesFailed uint64
+	Cancelled             uint64
 	// TotalDuration and MaxDuration cover finished jobs (Processed plus
 	// Failed), from the start of the first attempt to the final outcome,
 	// including retry backoff.
@@ -88,6 +91,8 @@ type Snapshot struct {
 	Dropped uint64
 	// RetryPredicatesFailed is the total number of job that failed a retry predicate function.
 	RetryPredicatesFailed uint64
+	// Cancelled is the total number of jobs cancelled before they finished.
+	Cancelled uint64
 
 	// QueueDepth is the number of jobs currently waiting in the queue.
 	// It is a live gauge filled in by Dispatcher.Stats and Queue.Stats.
@@ -148,6 +153,7 @@ func (c *Collector) Snapshot() Snapshot {
 		Retried:               c.retried.Load(),
 		Dropped:               c.dropped.Load(),
 		RetryPredicatesFailed: c.retryPredicatesFailed.Load(),
+		Cancelled:             c.cancelled.Load(),
 	}
 }
 
@@ -193,6 +199,12 @@ func (c *Collector) RecordRetryPredicateFailed(name string) {
 	c.job(name).retryPredicatesFailed.Add(1)
 }
 
+// RecordCancelled counts a cancelled job, in total and for name.
+func (c *Collector) RecordCancelled(name string) {
+	c.cancelled.Add(1)
+	c.job(name).cancelled.Add(1)
+}
+
 // JobSnapshots returns the statistics of every job name recorded so far.
 // Only the Record methods update them; the Inc methods count totals only.
 func (c *Collector) JobSnapshots() map[string]JobSnapshot {
@@ -206,6 +218,7 @@ func (c *Collector) JobSnapshots() map[string]JobSnapshot {
 			Retried:               j.retried.Load(),
 			Dropped:               j.dropped.Load(),
 			RetryPredicatesFailed: j.retryPredicatesFailed.Load(),
+			Cancelled:             j.cancelled.Load(),
 			TotalDuration:         time.Duration(j.totalNanos.Load()),
 			MaxDuration:           time.Duration(j.maxNanos.Load()),
 		}

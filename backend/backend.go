@@ -27,6 +27,8 @@ const (
 	StatusSucceeded JobStatus = "succeeded"
 	// StatusFailed marks a job that terminated with an error.
 	StatusFailed JobStatus = "failed"
+	// StatusCancelled marks a job that was cancelled before it finished.
+	StatusCancelled JobStatus = "cancelled"
 )
 
 // JobRecord is the storage representation of a Job.

@@ -1,35 +1,87 @@
-package gokue
+package gokue_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/zt4ff/gokue/v2"
 )
 
-func TestDelayOptionHoldsJobAndCountsTowardsHealth(t *testing.T) {
-	q, err := NewQueue(WithWorkerCount(1), WithQueueSize(1))
+func TestParseCronNext(t *testing.T) {
+	base := time.Date(2026, time.January, 30, 10, 17, 30, 0, time.UTC) // a Friday
+	for _, tc := range []struct {
+		expr string
+		want time.Time
+	}{
+		{"* * * * *", time.Date(2026, 1, 30, 10, 18, 0, 0, time.UTC)},
+		{"*/15 * * * *", time.Date(2026, 1, 30, 10, 30, 0, 0, time.UTC)},
+		{"5 * * * *", time.Date(2026, 1, 30, 11, 5, 0, 0, time.UTC)},
+		{"0 9 * * *", time.Date(2026, 1, 31, 9, 0, 0, 0, time.UTC)},
+		{"0 9 * * mon-fri", time.Date(2026, 2, 2, 9, 0, 0, 0, time.UTC)},
+		{"0 0 31 * *", time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)},
+		{"0 0 29 feb *", time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)},
+		{"30 6 1,15 * *", time.Date(2026, 2, 1, 6, 30, 0, 0, time.UTC)},
+		{"0 0 13 * 5", time.Date(2026, 1, 30, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 7)}, // 13th or a Friday
+		{"0 12 * * 7", time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)},                  // 7 is Sunday
+		{"10-20/5 10 * * *", time.Date(2026, 1, 30, 10, 20, 0, 0, time.UTC)},
+		{"@hourly", time.Date(2026, 1, 30, 11, 0, 0, 0, time.UTC)},
+		{"@daily", time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)},
+		{"@weekly", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)},
+		{"@monthly", time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)},
+		{"@yearly", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		s, err := gokue.ParseCron(tc.expr)
+		if err != nil {
+			t.Fatalf("ParseCron(%q): %v", tc.expr, err)
+		}
+		if got := s.Next(base); !got.Equal(tc.want) {
+			t.Errorf("%q: Next = %v, want %v", tc.expr, got, tc.want)
+		}
+	}
+}
+
+func TestParseCronIn(t *testing.T) {
+	lagos := time.FixedZone("WAT", 3600)
+	s, err := gokue.ParseCronIn("0 9 * * *", lagos)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer q.CloseWithMode(context.Background(), ImmediateMode)
+	got := s.Next(time.Date(2026, 1, 30, 7, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, 1, 30, 8, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("Next = %v, want %v", got, want)
+	}
+	if _, err := gokue.ParseCronIn("* * * * *", nil); !errors.Is(err, gokue.ErrInvalidSchedule) {
+		t.Fatalf("nil location: %v", err)
+	}
+}
 
-	done := make(chan struct{})
-	j := blockingJob{release: done}
-	close(done)
-	if err := q.TrySubmit(context.Background(), j, Delay(time.Hour)); err != nil {
+func TestParseCronInvalid(t *testing.T) {
+	for _, expr := range []string{"", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8", "*/0 * * * *", "5-1 * * * *", "x * * * *", "* * * foo *"} {
+		if _, err := gokue.ParseCron(expr); !errors.Is(err, gokue.ErrInvalidSchedule) {
+			t.Errorf("ParseCron(%q) = %v, want ErrInvalidSchedule", expr, err)
+		}
+	}
+	if s, _ := gokue.ParseCron("0 0 30 2 *"); !s.Next(time.Now()).IsZero() {
+		t.Error("Feb 30 should never run")
+	}
+}
+
+func TestEvery(t *testing.T) {
+	s, err := gokue.Every(time.Minute)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if s := q.Stats(); s.Scheduled != 1 || s.Processed != 0 {
-		t.Fatalf("stats = %+v, want 1 scheduled", s)
+	base := time.Date(2026, 1, 30, 10, 17, 30, 0, time.UTC)
+	if got := s.Next(base); !got.Equal(time.Date(2026, 1, 30, 10, 18, 0, 0, time.UTC)) {
+		t.Fatalf("Next = %v", got)
 	}
-	if h := q.Health(); h.Status != HealthSaturated {
-		t.Fatalf("Health = %+v, want saturated", h)
+	if got := s.Next(time.Date(2026, 1, 30, 10, 18, 0, 0, time.UTC)); !got.Equal(time.Date(2026, 1, 30, 10, 19, 0, 0, time.UTC)) {
+		t.Fatalf("Next on a boundary = %v", got)
 	}
-	if err := q.TrySubmit(context.Background(), j, RunAt(time.Now())); !errors.Is(err, ErrQueueFull) {
-		t.Fatalf("TrySubmit = %v, want ErrQueueFull", err)
-	}
-	if err := q.Submit(context.Background(), j, Delay(-time.Second)); !errors.Is(err, ErrInvalidTask) {
-		t.Fatalf("Submit = %v, want ErrInvalidTask", err)
+	for _, d := range []time.Duration{0, -time.Second, time.Microsecond} {
+		if _, err := gokue.Every(d); !errors.Is(err, gokue.ErrInvalidSchedule) {
+			t.Errorf("Every(%v) = %v", d, err)
+		}
 	}
 }

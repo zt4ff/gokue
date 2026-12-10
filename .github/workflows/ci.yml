@@ -59,6 +59,10 @@ jobs:
         working-directory: backend/postgres
         run: go vet ./...
 
+      - name: go vet (backend/sqlite)
+        working-directory: backend/sqlite
+        run: go vet ./...
+
       - name: go vet (metrics/prometheus)
         working-directory: metrics/prometheus
         run: go vet ./...
@@ -87,6 +91,11 @@ jobs:
         working-directory: backend/postgres
         run: staticcheck ./...
 
+      - name: Run staticcheck (backend/sqlite)
+        if: matrix.go == 'stable'
+        working-directory: backend/sqlite
+        run: staticcheck ./...
+
       - name: Run staticcheck (metrics/prometheus)
         if: matrix.go == 'stable'
         working-directory: metrics/prometheus
@@ -110,6 +119,11 @@ jobs:
         working-directory: backend/postgres
         env:
           GOKUE_POSTGRES_URI: postgres://postgres:postgres@localhost:5432/postgres
+        run: go test -count=1 -race ./...
+
+      # SQLite runs in-process, so no service is needed.
+      - name: Test with race detector (backend/sqlite)
+        working-directory: backend/sqlite
         run: go test -count=1 -race ./...
 
       - name: Test with race detector (metrics/prometheus)
@@ -161,6 +175,10 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+          working-directory: backend/sqlite
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
           working-directory: metrics/prometheus
       - uses: golangci/golangci-lint-action@v9
         with:
@@ -185,6 +203,9 @@ jobs:
         run: govulncheck ./...
       - name: Run govulncheck (otel)
         working-directory: otel
+        run: govulncheck ./...
+      - name: Run govulncheck (backend/sqlite)
+        working-directory: backend/sqlite
         run: govulncheck ./...
       # Informational: fixes for the MongoDB driver's indirect dependencies
       # need Go 1.25, above the module's minimum.

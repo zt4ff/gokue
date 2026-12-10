@@ -40,8 +40,13 @@ and no external service is required. With `WithStore`, jobs are saved to a
 - Optional structured JSON logging via `WithLogger`.
 - Graceful shutdown that drains running and queued jobs (plus `CloseWithMode(ctx, gokue.ImmediateMode)` for an immediate stop).
 - Optional persistence through `WithStore`: at-least-once delivery, leases and
-  crash recovery on top of a `backend.JobStore` (in-memory, MongoDB and
-  PostgreSQL stores are included).
+  crash recovery on top of a `backend.JobStore` (in-memory, MongoDB,
+  PostgreSQL and SQLite stores are included).
+- Job handles from `Enqueue` with `Wait` and `Cancel`, typed jobs with
+  `Future[T]` results, and batches and groups.
+- Delayed, recurring (`Every`, cron) and prioritized jobs, idempotency keys,
+  per-job-name concurrency and rate limits, and resizing the worker pool at
+  run time.
 
 ## Why gokue?
 
@@ -55,8 +60,8 @@ must survive a restart.
 | Jobs survive a restart | with `WithStore` | yes | yes | yes | no |
 | Workers in other processes | only through a shared store | yes | yes | yes | no |
 | Retries and backoff | yes | yes | yes | yes | no |
-| Delayed and cron jobs | not yet | yes | yes | yes | no |
-| Priorities, unique jobs | not yet | yes | yes | yes | no |
+| Delayed and cron jobs | yes | yes | yes | yes | no |
+| Priorities, unique jobs | yes (priorities in memory only) | yes | yes | yes | no |
 | Enqueue in a database transaction | no | no | yes | no | no |
 | Web UI | no | yes | yes | yes | no |
 
@@ -75,8 +80,7 @@ Choose something else when:
 - separate worker processes or machines must share the queue at scale: use
   asynq or River (gocraft/work's last release, v0.5.1, is from 2018);
 - a job must be enqueued atomically with other database writes: use River;
-- you need delayed, cron, priority or unique jobs today (they are on the
-  [roadmap](ROADMAP.md)), or a dashboard;
+- you need priorities on a persistent queue, or a dashboard;
 - you only need to run a few goroutines and collect the first error: use
   `errgroup`.
 
@@ -91,12 +95,13 @@ go get github.com/zt4ff/gokue/v2@latest
 
 Requires Go **1.22.2** or newer (the version declared in `go.mod`).
 
-The MongoDB and PostgreSQL stores are separate modules, so the core module does
-not pull in their drivers. Add the one you use:
+The MongoDB, PostgreSQL and SQLite stores are separate modules, so the core
+module does not pull in their drivers. Add the one you use:
 
 ```
 go get github.com/zt4ff/gokue/backend/mongodb/v2@latest
 go get github.com/zt4ff/gokue/backend/postgres/v2@latest
+go get github.com/zt4ff/gokue/backend/sqlite/v2@latest
 ```
 
 ## Quick start
@@ -238,8 +243,8 @@ type JobStore interface {
 ```
 
 `backend.MemoryStore` implements it in memory, `backend.Codec` serializes jobs to
-and from JSON payloads, and `backend/mongodb` and `backend/postgres` provide
-MongoDB- and PostgreSQL-backed stores.
+and from JSON payloads, and `backend/mongodb`, `backend/postgres` and
+`backend/sqlite` provide MongoDB-, PostgreSQL- and SQLite-backed stores.
 Pass a store and a codec to `gokue.WithStore` to make a queue persistent; see
 [Persistent queues](#persistent-queues).
 
@@ -469,6 +474,158 @@ delayed job counts against `QueueSize` until it starts, and is lost if the
 process exits. On a persistent queue it is saved with its run time (`RunAt` on
 the record) and runs after a restart; idle workers notice it within one
 `PollInterval` of its run time, or on time in the process that submitted it.
+
+### Handles, waiting and cancellation
+
+`Enqueue` and `TryEnqueue` work like `Submit` and `TrySubmit` but also return
+a `*gokue.Handle` with the job's ID:
+
+```go
+h, err := q.Enqueue(ctx, ResizeImage{ID: 7})
+if err != nil {
+	return err
+}
+log.Println("queued", h.ID())
+
+err = h.Wait(ctx) // nil, the job's final error, ErrCancelled, ErrDropped, or ctx's error
+```
+
+`q.Cancel(ctx, id)` (or `h.Cancel(ctx)`) cancels an unfinished job:
+
+- A queued, delayed or retry-waiting job does not run again.
+- A running attempt has its context cancelled, with
+  `context.Cause(ctx) == gokue.ErrCancelled`. If it then returns an error, the
+  job is not retried; if it returns `nil`, it counts as succeeded.
+- Cancelling twice is harmless; `ErrJobNotFound` means no unfinished job has
+  that ID.
+
+Cancelled jobs are counted in `Stats().Cancelled` and `JobStats()`. In-memory
+queues can only cancel jobs submitted with `Enqueue`/`TryEnqueue`, since
+`Submit` does not create a handle. Persistent queues can cancel any pending or
+running record: the record is marked `cancelled` in the store, and a job running
+in another process stops at that process's next heartbeat (within `Lease/3`).
+There, `Wait` also sees outcomes recorded by other processes; a failure from
+another process is a `*gokue.RemoteError` holding the saved error message.
+
+### Typed jobs and futures
+
+A `TypedJob[T]` returns a value; `EnqueueTyped` gives back a `*Future[T]`
+whose `Wait` returns it without type assertions:
+
+```go
+type Quote struct{ SKU string }
+
+func (q Quote) Process(ctx context.Context) (float64, error) { return lookupPrice(ctx, q.SKU) }
+
+f, err := gokue.EnqueueTyped[float64](ctx, q, Quote{SKU: "book"})
+price, err := f.Wait(ctx)
+```
+
+`gokue.TypedFunc[T]` adapts a function. Retries, options and hooks apply as for
+other jobs, and the value is the one returned by the successful attempt.
+Typed jobs need an in-memory queue (`ErrTypedPersistent` otherwise), because
+the result is handed back in the process that ran the job.
+
+### Batches and groups
+
+`EnqueueBatch` submits several jobs and returns them as a `*gokue.Group`:
+
+```go
+g, err := q.EnqueueBatch(ctx, []gokue.Job{
+	SendEmail{To: "a@example.com"},
+	SendEmail{To: "b@example.com"},
+})
+if err != nil {
+	// err names the first job that was not accepted; g holds the ones that were.
+}
+if err := g.Wait(ctx); err != nil {
+	// The failed jobs' errors, joined with errors.Join and prefixed by job ID.
+}
+```
+
+`q.NewGroup()` starts an empty group; `g.Enqueue`, `g.TryEnqueue` and `g.Add`
+(for handles such as `future.Handle()`) add to it, and `g.Cancel` cancels every
+unfinished job in it.
+
+### Priorities
+
+```go
+q, _ := gokue.NewQueue(gokue.WithDefaultPriority(0), gokue.WithPriorityAging(5*time.Second))
+q.Submit(ctx, Invoice{}, gokue.Priority(10))
+```
+
+When several jobs are ready, workers take the highest priority first and equal
+priorities in submission order; delayed jobs and retries keep their priority.
+Without aging, priorities are strict and a steady stream of high-priority jobs
+delays lower ones indefinitely. `WithPriorityAging(d)` raises a waiting job's
+effective priority by one for every `d` it has been ready, so a priority-0 job
+that has waited `3*d` runs before a new priority-2 job. Persistent queues ignore
+priority and claim jobs in the order they were saved.
+
+### Idempotency keys
+
+```go
+err := q.Submit(ctx, ChargeCard{OrderID: 42}, gokue.IdempotencyKey("charge-42", 24*time.Hour))
+if errors.Is(err, gokue.ErrDuplicate) {
+	// A job with this key was accepted in the last 24h; nothing was queued.
+}
+```
+
+Different keys are independent, and a key can be used again once its TTL has
+passed. `Enqueue` returns `ErrDuplicate` together with a handle for the earlier
+job when it can still be followed. A submission that is rejected for another
+reason (full queue, cancelled context) does not use up the key.
+
+In-memory queues keep keys in the process. Persistent queues derive the record
+ID from the key, so the check covers every process sharing the store; there a
+key stays taken while its job is pending or running, even past the TTL.
+
+### Recurring jobs
+
+```go
+nightly, _ := gokue.ParseCron("0 3 * * *") // 03:00 UTC; ParseCronIn for another zone
+r, err := q.Recur("cleanup", nightly, Cleanup{})
+// ...
+r.Stop()
+```
+
+`ParseCron` accepts the five standard fields with `*`, ranges, steps, lists and
+month/weekday names, plus `@hourly`, `@daily`, `@weekly`, `@monthly` and
+`@yearly`. `gokue.Every(d)` runs at multiples of `d`. Runs missed while a
+submission was blocked or the process was down are skipped, not made up.
+`Close` stops all recurring jobs.
+
+On a persistent queue every process can call `Recur` with the same name and
+schedule: each run is saved under an idempotency key made of the name and the
+run time, so it runs once however many processes fire it, as long as their
+clocks agree to within the run interval.
+
+### Concurrency and rate limits per job name
+
+```go
+q, _ := gokue.NewQueue(
+	gokue.WithWorkerCount(16),
+	gokue.WithLimit("SendEmail", gokue.Limit{Concurrency: 2, Rate: 10, Burst: 5}),
+)
+```
+
+`Concurrency` caps how many attempts of jobs with that name run at once, and
+`Rate`/`Burst` cap how many start per second with a token bucket. Zero fields
+are not limited, and retries count. A job held back by its limit waits without a
+worker, so other job names keep running. Limits are per process; persistent
+queues put a held-back record back as pending with a later `RunAt`, without
+counting an attempt.
+
+### Resizing the worker pool
+
+```go
+q.Resize(32)        // grow or shrink while running
+n := q.Workers()    // current worker count
+```
+
+Growing starts workers at once. Shrinking lets the surplus workers finish their
+current job first, so no job is interrupted. `Resize` returns
+`ErrInvalidWorkerCount` for `n <= 0` and `ErrClosed` after `Close`.
 
 ### Lifecycle hooks
 
@@ -800,6 +957,32 @@ The table is `gokue_jobs` unless you pass `postgres.WithTable("schema.table")`.
 `Migrate` creates it with a partial index on pending jobs; run it at startup or
 copy its SQL into your own migrations.
 
+### SQLite store
+
+`backend/sqlite` stores jobs in a SQLite database file through the pure-Go
+[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) driver, so it needs
+no cgo and no database server. It suits a single host that wants jobs to
+survive restarts.
+
+```go
+import "github.com/zt4ff/gokue/backend/sqlite/v2"
+
+store, err := sqlite.Open(ctx, "jobs.db") // WAL journaling, 5s busy timeout
+// or sqlite.New(db) to share a *sql.DB opened with the "sqlite" driver
+if err != nil {
+	log.Fatal(err)
+}
+if err := store.Migrate(ctx); err != nil {
+	log.Fatal(err)
+}
+q, err := gokue.NewQueue(gokue.WithStore(store, codec))
+```
+
+Several queues, in one process or several on the same host, can share the
+file: each claim is a single `UPDATE`, which SQLite runs atomically. Do not put
+the file on a network file system. `sqlite.Open(ctx, ":memory:")` gives a
+private in-memory database for tests.
+
 ### Admin endpoints
 
 `Queue.AdminHandler` serves stats and the dead-letter queue over HTTP for
@@ -907,6 +1090,9 @@ func TestConformance(t *testing.T) {
 | `WithStore` | `backend.JobStore`, `*backend.Codec` | in-memory | Saves jobs to the store; see [Persistent queues](#persistent-queues). Both arguments are required. |
 | `WithLease` | `time.Duration` | `5m` | With `WithStore`: time without a heartbeat before a claimed job is run again. Must be `> 0`. |
 | `WithPollInterval` | `time.Duration` | `1s` | With `WithStore`: how often idle workers check the store. Must be `> 0`. |
+| `WithLimit` | `string`, `gokue.Limit` | none | Concurrency and rate limit for one job name; see [Concurrency and rate limits](#concurrency-and-rate-limits-per-job-name). |
+| `WithDefaultPriority` | `int` | `0` | Priority of jobs submitted without `Priority`. |
+| `WithPriorityAging` | `time.Duration` | `0` (strict) | Raises a waiting job's priority by one per interval. Must be `>= 0`. |
 | `WithMongoDB` | `config.Config` | — | Deprecated; `NewQueue` returns `ErrInvalidConfig`. Use `WithStore` with a `mongodb.MongoJobStore`. |
 
 ### Per-submission options
@@ -918,6 +1104,8 @@ func TestConformance(t *testing.T) {
 | `RetryIf` | `func(error) bool` | Overrides the queue-level retry predicate for this job. |
 | `Delay` | `time.Duration` | Holds the job for this long before it may run. Must be `>= 0`. |
 | `RunAt` | `time.Time` | Holds the job until this time. Of `Delay` and `RunAt`, the last one given wins. |
+| `Priority` | `int` | Higher runs first on in-memory queues. |
+| `IdempotencyKey` | `string`, `time.Duration` | Rejects the job with `ErrDuplicate` if the key was accepted within the TTL. TTL must be `> 0`. |
 
 Invalid per-submission values make `Submit`/`TrySubmit` return a wrapped
 `ErrInvalidTask`.
@@ -939,6 +1127,8 @@ Invalid per-submission values make `Submit`/`TrySubmit` return a wrapped
 | `ShutdownTimeout` | `time.Duration` | `10s` | Bounds `Close` when its context has no deadline. |
 | `RetryPredicates` | `func(error) bool` | `nil` | Set with `WithRetryPredicate`; `true` retries. |
 | `Logger` | `gokue.Logger` | `nil` | Set with `WithLogger` or `NewQueueWithLogger`. |
+| `Limits` | `map[string]config.Limit` | `nil` | Set with `WithLimit`. |
+| `DefaultPriority` / `PriorityAging` | `int` / `time.Duration` | `0` / `0` | Set with `WithDefaultPriority` / `WithPriorityAging`. |
 
 `NewQueue` validates the configuration and returns `config.ErrInvalidConfig`
 (wrapped) when a field is out of range or unknown.
@@ -953,6 +1143,14 @@ Invalid per-submission values make `Submit`/`TrySubmit` return a wrapped
 | `gokue` | `ErrNilJob` / `ErrNilCtx` | A nil job or context is passed. |
 | `gokue` | `ErrInvalidTask` | A per-submission override is out of range (e.g. negative `MaxRetries`). |
 | `gokue` | `ErrInvalidShutdownMode` | `CloseWithMode` receives an unknown mode. |
+| `gokue` | `ErrCancelled` | The outcome of a cancelled job, and the cause of its context. |
+| `gokue` | `ErrJobNotFound` | `Cancel` finds no unfinished job with the ID. |
+| `gokue` | `ErrDropped` | The outcome of a job dropped during shutdown. |
+| `gokue` | `ErrDuplicate` | A job with the same `IdempotencyKey` was accepted within its TTL. |
+| `gokue` | `ErrTypedPersistent` | `EnqueueTyped` on a persistent queue. |
+| `gokue` | `ErrInvalidSchedule` | `ParseCron` or `Every` gets an invalid expression or interval. |
+| `gokue` | `ErrRecurringExists` | `Recur` gets a name already running on the queue. |
+| `gokue` | `ErrInvalidWorkerCount` | `Resize` gets `n <= 0`. |
 | `gokue` | `ErrInvalidConfig` | Alias of `config.ErrInvalidConfig`. |
 | `config` | `ErrInvalidConfig` | `NewQueue` receives invalid configuration. |
 | `context` | `Canceled` / `DeadlineExceeded` | A submit or close context ends before the operation completes. |
@@ -962,8 +1160,9 @@ Invalid per-submission values make `Submit`/`TrySubmit` return a wrapped
 ## Concurrency and delivery semantics
 
 - **Concurrency:** `Queue` methods are safe for concurrent use. Statistics are updated with lock-free atomic counters.
-- **Ordering:** jobs are enqueued in submission order into a buffered channel.
-  With more than one worker, completion order is not guaranteed. Delayed jobs
+- **Ordering:** ready jobs start in priority order, and equal priorities in
+  submission order. With more than one worker, completion order is not
+  guaranteed. Delayed jobs
   and retries run in order of their run time once it has passed; a retrying job
   does not occupy a worker during its backoff.
 - **Attempts:** each job is attempted once, plus up to `MaxRetries` retries. A job
@@ -977,6 +1176,7 @@ Invalid per-submission values make `Submit`/`TrySubmit` return a wrapped
   | `WithStore` + `MemoryStore` | at least once within the process | the process exits | a job stops renewing its lease while still running |
   | `WithStore` + `mongodb.MongoJobStore` | at least once | MongoDB loses the record | the process dies after the job ran but before its outcome was saved, or a job stops renewing its lease |
   | `WithStore` + `postgres.Store` | at least once | PostgreSQL loses the row | the process dies after the job ran but before its outcome was saved, or a job stops renewing its lease |
+  | `WithStore` + `sqlite.Store` | at least once on one host | the database file is lost | the process dies after the job ran but before its outcome was saved, or a job stops renewing its lease |
 
   The rest of this list describes the in-memory queue; see
   [Persistent queues](#persistent-queues) for the differences.
@@ -1073,25 +1273,22 @@ Available now:
 
 - In-memory queue, worker pool, submission, retries and backoff, per-attempt
   timeout, panic recovery, statistics, optional logging, graceful shutdown.
-- Persistent queues through `WithStore` with at-least-once delivery and crash
-  recovery.
+- Persistent queues through `WithStore` with at-least-once delivery, crash
+  recovery and a dead-letter queue; MongoDB, PostgreSQL and SQLite stores in
+  their own modules.
+- Delayed, recurring and prioritized jobs, idempotency keys, cancellation,
+  handles and typed futures, batches and groups, per-job-name limits and
+  dynamic worker scaling.
+- Health checks, admin endpoints, Prometheus and OpenTelemetry modules.
 - A benchmark suite with published numbers (see [Benchmarks](#benchmarks)).
-- Persistence package: `backend.JobStore`, `backend.MemoryStore`,
-  `backend.Codec`, the MongoDB connection/store in `backend/mongodb`, and the
-  PostgreSQL store in `backend/postgres`.
 
-Not yet available (see [`ROADMAP.md`](ROADMAP.md)):
-
-- Dead-letter queue, job cancellation, priority levels, idempotency keys.
-- Scheduled/delayed jobs, cron jobs, dynamic worker scaling.
-- Result futures, typed generic jobs, job groups, batch submit, and health
-  checks.
-
-Known gaps in the current API:
+Known gaps:
 
 - `WithMongoDB` is deprecated and rejected by `NewQueue`; pass a
-  `mongodb.MongoJobStore` to `WithStore` instead. The MongoDB store has not
-  been tested against a live server yet.
+  `mongodb.MongoJobStore` to `WithStore` instead.
+- Priorities apply to in-memory queues only; persistent queues claim jobs in
+  the order they were saved.
+- Typed futures need an in-memory queue.
 
 ## Contributing
 

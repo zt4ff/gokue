@@ -7,6 +7,51 @@ packages are covered by the compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- `Queue.Resize` changes the worker count while the queue runs, and
+  `Queue.Workers` reports it. Surplus workers exit after their current job
+  (#40).
+- `gokue.Priority` submit option. In-memory queues run the ready job with
+  the highest priority first and equal priorities in submission order.
+  `WithDefaultPriority` sets the queue's default, and `WithPriorityAging(d)`
+  raises a waiting job's priority by one every `d` so low priorities are not
+  starved (#37).
+- `gokue.WithLimit` caps concurrent attempts (`Concurrency`) and start rate
+  (`Rate`, `Burst`) per job name. Held-back jobs stay queued while other jobs
+  run (#41).
+- `Queue.Enqueue` and `Queue.TryEnqueue` return a `*Handle` with the job's
+  `ID`, `Wait` for its outcome and `Cancel`. `Submit` is unchanged (#42).
+- `Queue.Cancel` cancels a job by ID: queued, delayed and retrying jobs do
+  not run again, and a running job's context is cancelled with cause
+  `ErrCancelled`. Persistent queues mark the record `cancelled`, including
+  for jobs running in another process. New `Cancelled` counters in `Stats`
+  and `JobStats`, and `backend.StatusCancelled` (#36).
+- Typed jobs: `TypedJob[T]`, `TypedFunc[T]`, `EnqueueTyped` and
+  `TryEnqueueTyped` return a `*Future[T]` whose `Wait` returns the job's
+  result without type assertions. In-memory queues only (#43).
+- `Queue.EnqueueBatch` and `Group` submit, wait for and cancel related jobs
+  together; `Group.Wait` joins the failures with `errors.Join` (#44).
+- `IdempotencyKey(key, ttl)` submit option: a job whose key was accepted
+  within `ttl` is not queued and `Submit` returns `ErrDuplicate`;
+  `Enqueue` also returns a `Handle` for the earlier job. Persistent queues
+  derive the record ID from the key, so the check holds across processes
+  sharing a store (#38).
+- Recurring jobs: `Queue.Recur(name, schedule, job)` submits a job on a
+  `Schedule` from `Every(d)` or a five-field cron expression parsed by
+  `ParseCron`/`ParseCronIn`. On persistent queues every process can register
+  the same recurring job and each run still happens once, keyed by name and
+  run time. `Close` stops recurring jobs (#39).
+- New module `github.com/zt4ff/gokue/backend/sqlite/v2`: a SQLite
+  `JobStore` on the pure-Go `modernc.org/sqlite` driver (no cgo), for
+  single-host persistence. It passes the `backend/storetest` suite and runs in
+  CI (#32).
+
+### Changed
+
+- In-memory queues hand every accepted job to the scheduler goroutine, which
+  orders ready jobs by priority, instead of a buffered channel (#37).
+
 ## [2.4.0] - 2026-11-30
 
 ### Added

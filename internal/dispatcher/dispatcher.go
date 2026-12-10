@@ -54,6 +54,8 @@ var (
 	ErrNotFailed = errors.New("job is not failed")
 	// ErrInvalidTask is returned when a task carries an invalid per-task override.
 	ErrInvalidTask = errors.New("invalid task")
+	// ErrInvalidWorkerCount is returned by Resize for a count below 1.
+	ErrInvalidWorkerCount = errors.New("worker count must be greater than zero")
 )
 
 // Task represents a unit of work to be processed by the dispatcher.
@@ -74,6 +76,16 @@ type Task struct {
 	RunAt time.Time
 	// Delay, when non-nil, sets RunAt to SubmittedAt plus Delay.
 	Delay *time.Duration
+	// ID identifies the task. Persistent dispatchers and SubmitControl
+	// generate one when empty.
+	ID job.ID
+	// Key, when set, is the idempotency key: another task with the same Key
+	// accepted within KeyTTL is rejected with ErrDuplicate.
+	Key    string
+	KeyTTL time.Duration
+	// Priority orders ready in-memory tasks: higher runs first, equal
+	// priorities run in submission order. Persistent dispatchers ignore it.
+	Priority int
 
 	// attempt is the 0-indexed attempt the task runs next, lastErr the error
 	// of the previous attempt and firstStart the start of attempt 0.
@@ -83,6 +95,16 @@ type Task struct {
 	// holdsSlot reports that the task occupies a queue slot until a worker
 	// takes it.
 	holdsSlot bool
+	// seq orders tasks of equal priority by submission.
+	seq uint64
+	// rank orders ready tasks when priority aging is on: the time the task
+	// became ready, moved earlier by Priority agings.
+	rank time.Time
+	// ctl follows tasks submitted with SubmitControl; nil otherwise.
+	ctl *Control
+	// gauge is the live gauge, scheduled or queued, that counts the task
+	// while it is on its way to or held by the scheduler.
+	gauge gauge
 
 	// ctx carries the submit context's values (not its cancellation) to the job.
 	ctx context.Context
@@ -106,7 +128,10 @@ func (e *PanicError) Error() string {
 // and statistics collection.
 //
 // Concurrency Model:
-//   - Workers: WorkerCount goroutines continuously read from the tasks channel.
+//   - Scheduler: one goroutine holds accepted in-memory tasks, delayed ones by
+//     RunAt and ready ones by priority, and hands the best ready task to the
+//     next free worker.
+//   - Workers: WorkerCount goroutines (see Resize) run the tasks handed over.
 //   - Submit: Synchronized with submitMu to prevent submissions after Close.
 //   - Close: Blocks until all workers have finished processing (drain mode).
 //   - Quit Channel: Signals workers to abandon retry delays and proceed gracefully.
@@ -130,17 +155,32 @@ type Dispatcher struct {
 	liveWorkers atomic.Int64
 	// logger provides structured logging for observability.
 	logger logger.Logger
-	// tasks carries tasks that are ready to run to workers.
-	tasks chan Task
 	// slots limits accepted tasks waiting to start, ready or delayed, to
 	// QueueSize. Retries do not take a slot.
 	slots chan struct{}
-	// schedule passes delayed tasks and retries to the scheduler, which sends
-	// them on due once their RunAt has passed.
+	// schedule passes accepted tasks and retries to the scheduler. It holds
+	// them until their RunAt has passed and sends the highest-priority ready
+	// task on due to the next free worker.
 	schedule chan Task
 	due      chan Task
-	// scheduled is the number of tasks held by the scheduler (live gauge).
+	// scheduled counts tasks waiting for their RunAt and queued tasks ready
+	// to run but not yet taken by a worker (live gauges).
 	scheduled atomic.Int64
+	queued    atomic.Int64
+	// seq numbers accepted tasks.
+	seq atomic.Uint64
+	// limits enforces per-job-name limits; nil when none are configured.
+	limits *limiters
+	// nudge tells the scheduler a limited attempt finished.
+	nudge chan struct{}
+	// live maps job IDs to the *Control of jobs followed in this process.
+	live sync.Map
+	// cancels passes IDs of cancelled tasks to the scheduler.
+	cancels chan job.ID
+	// keys holds idempotency keys of in-memory tasks.
+	keys keys
+	// aging is config.PriorityAging.
+	aging time.Duration
 	// work counts accepted in-memory tasks that have not finished.
 	work sync.WaitGroup
 	// quit is closed when the dispatcher shuts down, interrupting in-progress retry sleeps.
@@ -161,6 +201,11 @@ type Dispatcher struct {
 	wake chan struct{}
 	// local holds per-submit overrides of jobs saved by this process, by job ID.
 	local sync.Map
+
+	// stops holds one stop channel per live worker; Resize closes the last
+	// ones to shrink the pool. Guarded by resizeMu.
+	stops    []chan struct{}
+	resizeMu sync.Mutex
 
 	// submitMu protects the closed flag.
 	submitMu sync.RWMutex
@@ -194,33 +239,83 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 		closing:   make(chan struct{}),
 	}
 	d.process = d.buildProcess()
+	d.limits = newLimiters(cfg.Limits)
+	d.aging = cfg.PriorityAging
+	if d.limits != nil {
+		d.nudge = make(chan struct{}, 1)
+	}
 
 	if cfg.Store != nil {
 		d.store = cfg.Store
 		d.codec = cfg.Codec
-		d.tasks = make(chan Task)
 		d.wake = make(chan struct{}, cfg.WorkerCount)
 		go d.reaper()
 	} else {
-		d.tasks = make(chan Task, cfg.QueueSize)
 		d.slots = make(chan struct{}, cfg.QueueSize)
 		d.schedule = make(chan Task)
 		d.due = make(chan Task)
+		d.cancels = make(chan job.ID)
 		d.wg.Add(1)
 		go d.scheduler()
 	}
 
-	for worker := 0; worker < cfg.WorkerCount; worker++ {
+	d.addWorkers(cfg.WorkerCount)
+
+	return d
+}
+
+// addWorkers starts n workers. The caller holds resizeMu or owns d.
+func (d *Dispatcher) addWorkers(n int) {
+	for i := 0; i < n; i++ {
+		stop := make(chan struct{})
+		d.stops = append(d.stops, stop)
 		d.wg.Add(1)
 		d.liveWorkers.Add(1)
 		if d.store != nil {
-			go d.storeWorker()
+			go d.storeWorker(stop)
 		} else {
-			go d.worker()
+			go d.worker(stop)
 		}
 	}
+}
 
-	return d
+// Resize sets the number of workers to n. New workers start at once; when
+// shrinking, surplus workers exit after their current job, so Workers drops
+// before Stats().IdleWorkers does. It returns ErrClosed once Close has been
+// called and ErrInvalidWorkerCount for n <= 0.
+func (d *Dispatcher) Resize(n int) error {
+	if n <= 0 {
+		return ErrInvalidWorkerCount
+	}
+	// Holding submitMu keeps Close from starting its final wg.Wait while
+	// workers are added.
+	d.submitMu.RLock()
+	defer d.submitMu.RUnlock()
+	if d.closed {
+		return ErrClosed
+	}
+	d.resizeMu.Lock()
+	defer d.resizeMu.Unlock()
+	if cur := len(d.stops); n > cur {
+		d.addWorkers(n - cur)
+	} else {
+		for _, stop := range d.stops[n:] {
+			close(stop)
+		}
+		d.stops = d.stops[:n]
+	}
+	logger.LogResize(d.logger, n)
+	return nil
+}
+
+// Persistent reports whether the dispatcher keeps jobs in a store.
+func (d *Dispatcher) Persistent() bool { return d.store != nil }
+
+// Workers is the worker count set by NewDispatcher or the last Resize.
+func (d *Dispatcher) Workers() int {
+	d.resizeMu.Lock()
+	defer d.resizeMu.Unlock()
+	return len(d.stops)
 }
 
 // Submit adds a task to the dispatcher's queue, blocking until the task is enqueued or
@@ -246,14 +341,20 @@ func (d *Dispatcher) Submit(ctx context.Context, task Task) error {
 	if d.store != nil {
 		return d.save(ctx, task)
 	}
+	held, ok := d.claimKey(task)
+	if !ok {
+		return d.rejectDuplicate(task.Name)
+	}
 
 	select {
 	case d.slots <- struct{}{}:
 	case <-ctx.Done():
+		d.releaseKey(task, held)
 		d.collector.RecordDropped(task.Name)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonContextCancelled)
 		return ctx.Err()
 	case <-d.closing:
+		d.releaseKey(task, held)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonDispatcherClosed)
 		return ErrClosed
 	}
@@ -261,22 +362,39 @@ func (d *Dispatcher) Submit(ctx context.Context, task Task) error {
 	return nil
 }
 
-// enqueue hands an accepted task, which holds a slot, to the workers or the
-// scheduler. The caller holds submitMu with closed false, so neither has quit
-// and neither send blocks for long: tasks has room for every slot and the
-// scheduler always accepts.
+// claimKey reserves the idempotency key of an in-memory task. ok is false
+// if the key is taken.
+func (d *Dispatcher) claimKey(task Task) (held *keyEntry, ok bool) {
+	if task.Key == "" {
+		return nil, true
+	}
+	held, existing := d.keys.claim(task.Key, task.KeyTTL, task.ctl)
+	return held, existing == nil
+}
+
+// releaseKey frees the key claimed for a task that was not accepted.
+func (d *Dispatcher) releaseKey(task Task, held *keyEntry) {
+	if held != nil {
+		d.keys.release(task.Key, held)
+	}
+}
+
+// enqueue hands an accepted task, which holds a slot, to the scheduler. The
+// caller holds submitMu with closed false, so the scheduler has not quit and
+// always accepts.
 func (d *Dispatcher) enqueue(task Task) {
 	task.holdsSlot = true
+	task.seq = d.seq.Add(1)
 	d.work.Add(1)
 	d.collector.RecordEnqueued(task.Name)
 	logger.LogSubmitEnqueued(d.logger, task.Name)
+	// Counted before the hand-off so Stats sees it once Submit returns.
 	if task.RunAt.After(time.Now()) {
-		// Counted before the hand-off so Stats sees it once Submit returns.
-		d.scheduled.Add(1)
-		d.schedule <- task
-		return
+		d.count(&task, gaugeScheduled)
+	} else {
+		d.count(&task, gaugeQueued)
 	}
-	d.tasks <- task
+	d.schedule <- task
 }
 
 // prepareTask validates task and fills in its derived defaults. The job's
@@ -294,6 +412,9 @@ func prepareTask(ctx context.Context, task Task) (Task, error) {
 	}
 	if task.Delay != nil && *task.Delay < 0 {
 		return task, fmt.Errorf("%w: delay cannot be negative", ErrInvalidTask)
+	}
+	if task.Key != "" && task.KeyTTL <= 0 {
+		return task, fmt.Errorf("%w: idempotency key TTL must be positive", ErrInvalidTask)
 	}
 	if task.Name == "" {
 		task.Name = job.NameOf(task.Job)
@@ -332,12 +453,17 @@ func (d *Dispatcher) TrySubmit(ctx context.Context, task Task) error {
 	if d.store != nil {
 		return d.save(ctx, task)
 	}
+	held, ok := d.claimKey(task)
+	if !ok {
+		return d.rejectDuplicate(task.Name)
+	}
 
 	select {
 	case d.slots <- struct{}{}:
 		d.enqueue(task)
 		return nil
 	default:
+		d.releaseKey(task, held)
 		d.collector.RecordDropped(task.Name)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonQueueFull)
 		return ErrQueueFull
@@ -447,7 +573,7 @@ func (d *Dispatcher) JobStats() map[string]stats.JobSnapshot {
 func (d *Dispatcher) Stats() stats.Snapshot {
 	s := d.collector.Snapshot()
 	running := d.running.Load()
-	s.QueueDepth = len(d.tasks)
+	s.QueueDepth = int(d.queued.Load())
 	s.Scheduled = int(d.scheduled.Load())
 	s.Running = int(running)
 	if idle := d.liveWorkers.Load() - running; idle > 0 {
@@ -463,26 +589,32 @@ func (d *Dispatcher) Backlog() int {
 	return len(d.slots)
 }
 
-// worker runs ready tasks and tasks the scheduler hands over until quit.
-// Once quit is signalled, tasks still waiting are dropped instead of executed.
-func (d *Dispatcher) worker() {
+// worker runs the tasks the scheduler hands over until stop or quit. Once
+// quit is signalled, the scheduler drops the tasks it still holds.
+func (d *Dispatcher) worker(stop <-chan struct{}) {
 	defer d.wg.Done()
 	defer d.liveWorkers.Add(-1)
 
 	for {
 		var task Task
 		select {
-		case task = <-d.tasks:
 		case task = <-d.due:
+		case <-stop:
+			return
 		case <-d.quit:
-			d.dropQueued()
 			return
 		}
 		select {
 		case <-d.quit:
+			d.endLimited(task.Name)
 			d.abandon(task)
 			continue
 		default:
+		}
+		if task.ctl.isCancelled() {
+			d.endLimited(task.Name)
+			d.finishCancelled(task)
+			continue
 		}
 		d.releaseSlot(&task)
 		d.running.Add(1)
@@ -499,14 +631,20 @@ func (d *Dispatcher) run(task Task) {
 		task.firstStart = time.Now()
 	}
 	result, delay, err := d.safeExecute(task)
-	if result != outcomeRetry {
+	d.endLimited(task.Name)
+	switch {
+	case result == outcomeCancelled, result == outcomeRetry && task.ctl.isCancelled():
+		d.finishCancelled(task)
+		return
+	case result != outcomeRetry:
+		task.ctl.finish(err)
 		d.work.Done()
 		return
 	}
 	task.attempt++
 	task.lastErr = err
 	task.RunAt = time.Now().Add(delay)
-	d.scheduled.Add(1)
+	d.count(&task, gaugeScheduled)
 	select {
 	case <-d.quit:
 	default:
@@ -516,7 +654,7 @@ func (d *Dispatcher) run(task Task) {
 		case <-d.quit:
 		}
 	}
-	d.scheduled.Add(-1)
+	d.count(&task, gaugeNone)
 	d.abandon(task)
 }
 
@@ -542,6 +680,9 @@ const (
 	// outcomeRetry means the attempt failed and the task should run again
 	// after the returned delay.
 	outcomeRetry
+	// outcomeCancelled means the attempt failed after the task was
+	// cancelled; it does not retry.
+	outcomeCancelled
 )
 
 // execute runs attempt task.attempt of task and records its statistics,
@@ -579,6 +720,9 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 	var panicErr *PanicError
 	if errors.As(err, &panicErr) {
 		logger.LogJobPanic(d.logger, task.Name, attempt+1, panicErr.Value, panicErr.Stack)
+	}
+	if err != nil && task.ctl.isCancelled() {
+		return outcomeCancelled, 0, ErrCancelled
 	}
 	if err == nil {
 		duration := time.Since(startTime)
@@ -634,6 +778,8 @@ func (d *Dispatcher) runAttempt(task Task, number int) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, end := task.ctl.begin(ctx)
+	defer end()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = &PanicError{Job: task.Name, Value: recovered, Stack: debug.Stack()}

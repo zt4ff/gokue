@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,6 +63,8 @@ var (
 	// ErrNotFailed is returned by Replay when the job is not in the failed
 	// state.
 	ErrNotFailed = dispatcher.ErrNotFailed
+	// ErrInvalidWorkerCount is returned by Resize for a count below 1.
+	ErrInvalidWorkerCount = dispatcher.ErrInvalidWorkerCount
 )
 
 // ShutdownMode selects how CloseWithMode treats queued and running jobs.
@@ -125,6 +128,36 @@ func RunAt(t time.Time) SubmitOption {
 	}
 }
 
+// Priority returns a SubmitOption that sets the job's priority (default 0,
+// or the queue's WithDefaultPriority).
+// When several jobs are ready, workers take the highest priority first and
+// jobs of equal priority in submission order; a retry keeps its priority.
+// Priorities are strict unless WithPriorityAging is set: a steady stream of
+// high-priority jobs otherwise delays lower ones indefinitely. Persistent
+// queues ignore priority and claim jobs
+// in the order they were saved.
+func Priority(p int) SubmitOption {
+	return func(t *dispatcher.Task) {
+		t.Priority = p
+	}
+}
+
+// IdempotencyKey returns a SubmitOption that accepts the job only if no job
+// with the same key was accepted within the last ttl. A duplicate is not
+// queued, and Submit returns ErrDuplicate. Different keys are independent,
+// and a key can be reused once ttl has passed. ttl must be positive.
+//
+// In-memory queues keep keys in the process. Persistent queues derive the
+// record ID from the key, so the check holds across every process that shares
+// the store; there the key stays taken while the earlier job is pending or
+// running even after ttl, and is freed only once that job has finished.
+func IdempotencyKey(key string, ttl time.Duration) SubmitOption {
+	return func(t *dispatcher.Task) {
+		t.Key = key
+		t.KeyTTL = ttl
+	}
+}
+
 // Queue manages job submission, execution, and statistics using a pool of workers.
 type Queue struct {
 	// config holds the queue configuration.
@@ -135,6 +168,11 @@ type Queue struct {
 	collector *stats.Collector
 	// closed is set once Close or CloseWithMode is called.
 	closed atomic.Bool
+	// recurring holds the running recurring jobs by name.
+	recurMu   sync.Mutex
+	recurring map[string]*Recurring
+	// clock, when set, replaces the real clock for recurring jobs.
+	clock clock
 }
 
 // WithMongoDB sets Config.MemoryType to config.MongoDB.
@@ -238,6 +276,45 @@ type Middleware = config.Middleware
 func WithMiddleware(mw ...Middleware) Option {
 	return func(target *config.Config) {
 		target.Middleware = append(target.Middleware, mw...)
+	}
+}
+
+// Limit caps how many attempts of one job name run at once (Concurrency) and
+// how many start per second (Rate, with Burst). Zero fields are not limited.
+type Limit = config.Limit
+
+// WithLimit returns an Option that applies l to every attempt of jobs named
+// name. A job held back by its limit stays queued, so it still uses a queue
+// slot, and the worker moves on to other jobs instead of waiting. Limits are
+// per process: with a shared Store, each process enforces its own.
+// Calling WithLimit again for the same name replaces the earlier limit.
+func WithLimit(name string, l Limit) Option {
+	return func(target *config.Config) {
+		limits := make(map[string]config.Limit, len(target.Limits)+1)
+		for k, v := range target.Limits {
+			limits[k] = v
+		}
+		limits[name] = l
+		target.Limits = limits
+	}
+}
+
+// WithDefaultPriority returns an Option that sets the priority of jobs
+// submitted without a Priority option (default 0).
+func WithDefaultPriority(p int) Option {
+	return func(target *config.Config) {
+		target.DefaultPriority = p
+	}
+}
+
+// WithPriorityAging returns an Option that stops low priorities from
+// starving: a ready job's effective priority rises by one for every d it has
+// waited, so a job with priority 0 that has waited 3*d runs before a new job
+// with priority 2. Zero, the default, keeps priorities strict. Like
+// Priority, it applies to in-memory queues.
+func WithPriorityAging(d time.Duration) Option {
+	return func(target *config.Config) {
+		target.PriorityAging = d
 	}
 }
 
@@ -420,13 +497,31 @@ func (q *Queue) Submit(ctx context.Context, task Job, opts ...SubmitOption) erro
 		return ErrNilCtx
 	}
 
-	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task}
+	return q.dispatcher.Submit(ctx, q.newTask(task, opts))
+}
+
+// newTask builds the dispatcher task for job with opts applied.
+func (q *Queue) newTask(task Job, opts []SubmitOption) dispatcher.Task {
+	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task, Priority: q.config.DefaultPriority}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&t)
 		}
 	}
-	return q.dispatcher.Submit(ctx, t)
+	return t
+}
+
+// task checks the arguments of a submission and builds its task.
+func (q *Queue) task(ctx context.Context, task Job, opts []SubmitOption) (dispatcher.Task, error) {
+	switch {
+	case q == nil:
+		return dispatcher.Task{}, ErrNilQueue
+	case task == nil:
+		return dispatcher.Task{}, ErrNilJob
+	case ctx == nil:
+		return dispatcher.Task{}, ErrNilCtx
+	}
+	return q.newTask(task, opts), nil
 }
 
 // TrySubmit attempts to add a job to the queue without blocking.
@@ -443,13 +538,7 @@ func (q *Queue) TrySubmit(ctx context.Context, task Job, opts ...SubmitOption) e
 		return ErrNilCtx
 	}
 
-	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&t)
-		}
-	}
-	return q.dispatcher.TrySubmit(ctx, t)
+	return q.dispatcher.TrySubmit(ctx, q.newTask(task, opts))
 }
 
 // Run submits a job to the queue using a background context and returns the
@@ -490,6 +579,7 @@ func (q *Queue) CloseWithMode(ctx context.Context, mode ShutdownMode) error {
 	}
 	if mode == DrainMode || mode == ImmediateMode {
 		q.closed.Store(true)
+		q.stopRecurring()
 	}
 	return q.dispatcher.CloseWithMode(ctx, mode)
 }
@@ -547,4 +637,25 @@ func (q *Queue) Replay(ctx context.Context, id jobpkg.ID) error {
 		return ErrNilCtx
 	}
 	return q.dispatcher.Replay(ctx, id)
+}
+
+// Resize sets the number of workers to n while the queue runs. Added workers
+// start at once. When shrinking, surplus workers finish their current job and
+// then exit; no job is interrupted or dropped. It returns
+// ErrInvalidWorkerCount for n < 1 and ErrClosed after Close.
+func (q *Queue) Resize(n int) error {
+	if q == nil {
+		return ErrNilQueue
+	}
+	return q.dispatcher.Resize(n)
+}
+
+// Workers returns the worker count set by WithWorkerCount or the last Resize.
+// While a shrink is in progress, workers still finishing their job are not
+// counted.
+func (q *Queue) Workers() int {
+	if q == nil || q.dispatcher == nil {
+		return 0
+	}
+	return q.dispatcher.Workers()
 }
