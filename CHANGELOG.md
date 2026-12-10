@@ -27,6 +27,8 @@ packages are covered by the compatibility promise.
 - Typed jobs: `TypedJob[T]`, `TypedFunc[T]`, `EnqueueTyped` and
   `TryEnqueueTyped` return a `*Future[T]` whose `Wait` returns the job's
   result without type assertions. In-memory queues only (#43).
+- `Queue.EnqueueBatch` and `Group` submit, wait for and cancel related jobs
+  together; `Group.Wait` joins the failures with `errors.Join` (#44).
 
 ### Changed
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/zt4ff/gokue/v2"
 )
@@ -119,4 +120,77 @@ func ExampleQueue_TrySubmit() {
 	// Queue full; try again later
 	// Sending receipt to first@example.com
 	// Sending receipt to second@example.com
+}
+
+type priceQuote struct{ sku string }
+
+func (q priceQuote) Process(context.Context) (float64, error) {
+	prices := map[string]float64{"book": 12.5, "pen": 1.25}
+	return prices[q.sku], nil
+}
+
+func ExampleEnqueueTyped() {
+	ctx := context.Background()
+	queue, err := gokue.NewQueue()
+	if err != nil {
+		panic(err)
+	}
+	defer queue.Close(ctx)
+
+	future, err := gokue.EnqueueTyped[float64](ctx, queue, priceQuote{sku: "book"})
+	if err != nil {
+		panic(err)
+	}
+	price, err := future.Wait(ctx)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("book costs", price)
+
+	// Output:
+	// book costs 12.5
+}
+
+func ExampleQueue_EnqueueBatch() {
+	ctx := context.Background()
+	queue, err := gokue.NewQueue(gokue.WithWorkerCount(1), gokue.WithMaxRetries(0))
+	if err != nil {
+		panic(err)
+	}
+	defer queue.Close(ctx)
+
+	group, err := queue.EnqueueBatch(ctx, []gokue.Job{
+		receiptEmail{to: "a@example.com"},
+		exampleJobFunc(func(context.Context) error { return errors.New("mailbox full") }),
+	})
+	if err != nil {
+		panic(err)
+	}
+	// Wait returns once every job has finished, with the failures joined.
+	fmt.Println("batch error:", group.Wait(ctx) != nil)
+
+	// Output:
+	// Sending receipt to a@example.com
+	// batch error: true
+}
+
+func ExampleQueue_Cancel() {
+	ctx := context.Background()
+	queue, err := gokue.NewQueue()
+	if err != nil {
+		panic(err)
+	}
+	defer queue.Close(ctx)
+
+	handle, err := queue.Enqueue(ctx, receiptEmail{to: "late@example.com"}, gokue.Delay(time.Hour))
+	if err != nil {
+		panic(err)
+	}
+	if err := queue.Cancel(ctx, handle.ID()); err != nil {
+		panic(err)
+	}
+	fmt.Println(errors.Is(handle.Wait(ctx), gokue.ErrCancelled))
+
+	// Output:
+	// true
 }
