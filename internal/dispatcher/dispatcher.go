@@ -54,6 +54,8 @@ var (
 	ErrNotFailed = errors.New("job is not failed")
 	// ErrInvalidTask is returned when a task carries an invalid per-task override.
 	ErrInvalidTask = errors.New("invalid task")
+	// ErrInvalidWorkerCount is returned by Resize for a count below 1.
+	ErrInvalidWorkerCount = errors.New("worker count must be greater than zero")
 )
 
 // Task represents a unit of work to be processed by the dispatcher.
@@ -162,6 +164,11 @@ type Dispatcher struct {
 	// local holds per-submit overrides of jobs saved by this process, by job ID.
 	local sync.Map
 
+	// stops holds one stop channel per live worker; Resize closes the last
+	// ones to shrink the pool. Guarded by resizeMu.
+	stops    []chan struct{}
+	resizeMu sync.Mutex
+
 	// submitMu protects the closed flag.
 	submitMu sync.RWMutex
 	// closed indicates whether the dispatcher has been closed.
@@ -210,17 +217,60 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 		go d.scheduler()
 	}
 
-	for worker := 0; worker < cfg.WorkerCount; worker++ {
+	d.addWorkers(cfg.WorkerCount)
+
+	return d
+}
+
+// addWorkers starts n workers. The caller holds resizeMu or owns d.
+func (d *Dispatcher) addWorkers(n int) {
+	for i := 0; i < n; i++ {
+		stop := make(chan struct{})
+		d.stops = append(d.stops, stop)
 		d.wg.Add(1)
 		d.liveWorkers.Add(1)
 		if d.store != nil {
-			go d.storeWorker()
+			go d.storeWorker(stop)
 		} else {
-			go d.worker()
+			go d.worker(stop)
 		}
 	}
+}
 
-	return d
+// Resize sets the number of workers to n. New workers start at once; when
+// shrinking, surplus workers exit after their current job, so Workers drops
+// before Stats().IdleWorkers does. It returns ErrClosed once Close has been
+// called and ErrInvalidWorkerCount for n <= 0.
+func (d *Dispatcher) Resize(n int) error {
+	if n <= 0 {
+		return ErrInvalidWorkerCount
+	}
+	// Holding submitMu keeps Close from starting its final wg.Wait while
+	// workers are added.
+	d.submitMu.RLock()
+	defer d.submitMu.RUnlock()
+	if d.closed {
+		return ErrClosed
+	}
+	d.resizeMu.Lock()
+	defer d.resizeMu.Unlock()
+	if cur := len(d.stops); n > cur {
+		d.addWorkers(n - cur)
+	} else {
+		for _, stop := range d.stops[n:] {
+			close(stop)
+		}
+		d.stops = d.stops[:n]
+	}
+	logger.LogResize(d.logger, n)
+	return nil
+}
+
+// Workers is the worker count set by NewDispatcher or the last Resize.
+func (d *Dispatcher) Workers() int {
+	d.resizeMu.Lock()
+	defer d.resizeMu.Unlock()
+	return len(d.stops)
 }
 
 // Submit adds a task to the dispatcher's queue, blocking until the task is enqueued or
@@ -465,7 +515,7 @@ func (d *Dispatcher) Backlog() int {
 
 // worker runs ready tasks and tasks the scheduler hands over until quit.
 // Once quit is signalled, tasks still waiting are dropped instead of executed.
-func (d *Dispatcher) worker() {
+func (d *Dispatcher) worker(stop <-chan struct{}) {
 	defer d.wg.Done()
 	defer d.liveWorkers.Add(-1)
 
@@ -474,6 +524,8 @@ func (d *Dispatcher) worker() {
 		select {
 		case task = <-d.tasks:
 		case task = <-d.due:
+		case <-stop:
+			return
 		case <-d.quit:
 			d.dropQueued()
 			return

@@ -7,6 +7,12 @@ packages are covered by the compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- `Queue.Resize` changes the worker count while the queue runs, and
+  `Queue.Workers` reports it. Surplus workers exit after their current job
+  (#40).
+
 ## [2.4.0] - 2026-11-30
 
 ### Added

@@ -62,6 +62,8 @@ var (
 	// ErrNotFailed is returned by Replay when the job is not in the failed
 	// state.
 	ErrNotFailed = dispatcher.ErrNotFailed
+	// ErrInvalidWorkerCount is returned by Resize for a count below 1.
+	ErrInvalidWorkerCount = dispatcher.ErrInvalidWorkerCount
 )
 
 // ShutdownMode selects how CloseWithMode treats queued and running jobs.
@@ -547,4 +549,25 @@ func (q *Queue) Replay(ctx context.Context, id jobpkg.ID) error {
 		return ErrNilCtx
 	}
 	return q.dispatcher.Replay(ctx, id)
+}
+
+// Resize sets the number of workers to n while the queue runs. Added workers
+// start at once. When shrinking, surplus workers finish their current job and
+// then exit; no job is interrupted or dropped. It returns
+// ErrInvalidWorkerCount for n < 1 and ErrClosed after Close.
+func (q *Queue) Resize(n int) error {
+	if q == nil {
+		return ErrNilQueue
+	}
+	return q.dispatcher.Resize(n)
+}
+
+// Workers returns the worker count set by WithWorkerCount or the last Resize.
+// While a shrink is in progress, workers still finishing their job are not
+// counted.
+func (q *Queue) Workers() int {
+	if q == nil || q.dispatcher == nil {
+		return 0
+	}
+	return q.dispatcher.Workers()
 }

@@ -103,13 +103,15 @@ func (d *Dispatcher) logStoreError(op string, err error) {
 
 // storeWorker claims jobs from the store and runs them until Close is called.
 // Unclaimed records stay in the store.
-func (d *Dispatcher) storeWorker() {
+func (d *Dispatcher) storeWorker(stop <-chan struct{}) {
 	defer d.wg.Done()
 	defer d.liveWorkers.Add(-1)
 
 	for {
 		select {
 		case <-d.closing:
+			return
+		case <-stop:
 			return
 		default:
 		}
@@ -125,6 +127,9 @@ func (d *Dispatcher) storeWorker() {
 			select {
 			case <-d.wake:
 			case <-timer.C:
+			case <-stop:
+				timer.Stop()
+				return
 			case <-d.closing:
 				timer.Stop()
 				return

@@ -31,6 +31,10 @@ const (
 	EventCloseStarted Event = "dispatcher_close_started"
 	// EventCloseCompleted is emitted when the dispatcher finishes shutting down.
 	EventCloseCompleted Event = "dispatcher_close_completed"
+	// EventJobCancelled is emitted when a job ends because it was cancelled.
+	EventJobCancelled Event = "job_cancelled"
+	// EventResized is emitted when the worker pool is resized.
+	EventResized Event = "workers_resized"
 )
 
 // Field is the key of a structured log field.
@@ -57,6 +61,8 @@ const (
 	FieldPanic Field = "panic"
 	// FieldStack is the goroutine stack trace captured at a panic.
 	FieldStack Field = "stack"
+	// FieldWorkers is the worker count.
+	FieldWorkers Field = "workers"
 )
 
 // Status is the value of a status field.
@@ -83,6 +89,8 @@ const (
 	ReasonQueueFull Reason = "queue_full"
 	// ReasonDispatcherShutdown indicates the job was abandoned during shutdown.
 	ReasonDispatcherShutdown Reason = "dispatcher_shutdown"
+	// ReasonDuplicate indicates the idempotency key was already used.
+	ReasonDuplicate Reason = "duplicate"
 )
 
 // LogSubmitEnqueued logs a successful job submission.
@@ -212,4 +220,23 @@ func LogWorkerPanic(logger Logger, recovered interface{}) {
 		return
 	}
 	logger.Error(string(EventWorkerPanic), string(FieldPanic), fmt.Sprintf("%v", recovered))
+}
+
+// LogJobCancelled logs a job that ended because it was cancelled, after
+// attempt attempts (0 if it never started).
+func LogJobCancelled(logger Logger, jobName string, attempt int) {
+	if logger == nil {
+		return
+	}
+	logger.Info(string(EventJobCancelled),
+		string(FieldJobName), jobName,
+		string(FieldAttempt), attempt)
+}
+
+// LogResize logs a change of the worker count.
+func LogResize(logger Logger, workers int) {
+	if logger == nil {
+		return
+	}
+	logger.Info(string(EventResized), string(FieldWorkers), workers)
 }
