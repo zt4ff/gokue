@@ -97,6 +97,9 @@ type Task struct {
 	holdsSlot bool
 	// seq orders tasks of equal priority by submission.
 	seq uint64
+	// rank orders ready tasks when priority aging is on: the time the task
+	// became ready, moved earlier by Priority agings.
+	rank time.Time
 	// ctl follows tasks submitted with SubmitControl; nil otherwise.
 	ctl *Control
 	// gauge is the live gauge, scheduled or queued, that counts the task
@@ -176,6 +179,8 @@ type Dispatcher struct {
 	cancels chan job.ID
 	// keys holds idempotency keys of in-memory tasks.
 	keys keys
+	// aging is config.PriorityAging.
+	aging time.Duration
 	// work counts accepted in-memory tasks that have not finished.
 	work sync.WaitGroup
 	// quit is closed when the dispatcher shuts down, interrupting in-progress retry sleeps.
@@ -235,6 +240,7 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 	}
 	d.process = d.buildProcess()
 	d.limits = newLimiters(cfg.Limits)
+	d.aging = cfg.PriorityAging
 	if d.limits != nil {
 		d.nudge = make(chan struct{}, 1)
 	}

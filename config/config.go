@@ -139,6 +139,10 @@ type Config struct {
 	// Limits caps how many jobs of a name run at once and how often they
 	// start, keyed by job name. Use gokue.WithLimit to set one.
 	Limits map[string]Limit
+	// PriorityAging, when positive, raises a waiting job's effective
+	// priority by one for every PriorityAging it has been ready, so lower
+	// priorities are not starved. Zero keeps priorities strict.
+	PriorityAging time.Duration
 }
 
 // Limit caps one job name. A zero field means no limit of that kind.
@@ -247,6 +251,10 @@ func (c *Config) Validate() error {
 
 	if c.MaxRetries < 0 {
 		return fmt.Errorf("%w: max retries cannot be negative", ErrInvalidConfig)
+	}
+
+	if c.PriorityAging < 0 {
+		return fmt.Errorf("%w: priority aging cannot be negative", ErrInvalidConfig)
 	}
 
 	if c.JobTimeout < 0 {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"time"
 )
 
 func TestLimitValidation(t *testing.T) {
@@ -34,5 +35,17 @@ func TestLimitValidation(t *testing.T) {
 				t.Fatalf("Validate = %v, want ErrInvalidConfig", err)
 			}
 		})
+	}
+}
+
+func TestPriorityAgingValidation(t *testing.T) {
+	c := Default()
+	c.PriorityAging = -time.Second
+	if err := c.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Validate = %v, want ErrInvalidConfig", err)
+	}
+	c.PriorityAging = time.Second
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

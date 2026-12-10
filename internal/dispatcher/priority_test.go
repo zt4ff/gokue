@@ -102,3 +102,36 @@ func TestPriorityAppliesToDelayedJobs(t *testing.T) {
 		t.Fatalf("order = %v, want high first", got)
 	}
 }
+
+func TestPriorityAging(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorkerCount = 1
+	cfg.QueueSize = 16
+	cfg.PriorityAging = 10 * time.Millisecond
+	d := dispatcher.NewDispatcher(cfg, stats.NewCollector())
+	release := blockWorker(t, d)
+
+	var rec orderRecorder
+	submit := func(name string, priority int) {
+		t.Helper()
+		if err := d.Submit(context.Background(), dispatcher.Task{Name: name, Job: rec.job(name), Priority: priority}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit("old-low", 0)
+	time.Sleep(50 * time.Millisecond)
+	submit("new-mid", 2)     // has waited less than old-low's 5 agings
+	submit("new-high", 100)  // far ahead
+	submit("extreme", 1<<62) // saturates instead of overflowing
+	release()
+	if err := d.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"extreme", "new-high", "old-low", "new-mid"}
+	got := rec.get()
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}

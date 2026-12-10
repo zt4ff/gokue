@@ -13,7 +13,9 @@ packages are covered by the compatibility promise.
   `Queue.Workers` reports it. Surplus workers exit after their current job
   (#40).
 - `gokue.Priority` submit option. In-memory queues run the ready job with
-  the highest priority first and equal priorities in submission order (#37).
+  the highest priority first and equal priorities in submission order.
+  `WithPriorityAging(d)` raises a waiting job's priority by one every `d`
+  so low priorities are not starved (#37).
 - `gokue.WithLimit` caps concurrent attempts (`Concurrency`) and start rate
   (`Rate`, `Burst`) per job name. Held-back jobs stay queued while other jobs
   run (#41).

@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"container/heap"
+	"math"
 	"time"
 
 	"github.com/zt4ff/gokue/v2/config"
@@ -52,11 +53,16 @@ func (h *delayHeap) Push(x any)   { *h = append(*h, x.(Task)) }
 func (h *delayHeap) Pop() any     { return popLast((*[]Task)(h)) }
 
 // readyHeap orders ready tasks by priority, highest first, then by
-// submission.
+// submission. With priority aging, it orders them by rank instead: as all
+// waiting tasks age at the same rate, comparing ranks equals comparing
+// priority plus time waited, and the order never changes while they wait.
 type readyHeap []Task
 
 func (h readyHeap) Len() int { return len(h) }
 func (h readyHeap) Less(i, j int) bool {
+	if !h[i].rank.Equal(h[j].rank) {
+		return h[i].rank.Before(h[j].rank)
+	}
 	if h[i].Priority != h[j].Priority {
 		return h[i].Priority > h[j].Priority
 	}
@@ -133,7 +139,23 @@ func (d *Dispatcher) accept(q *queues, t Task) {
 		return
 	}
 	d.count(&t, gaugeQueued)
+	if d.aging > 0 {
+		t.rank = agedRank(time.Now(), t.Priority, d.aging)
+	}
 	heap.Push(&q.ready, t)
+}
+
+// agedRank is now moved earlier by priority agings, saturating at the
+// limits of time.Duration.
+func agedRank(now time.Time, priority int, aging time.Duration) time.Time {
+	limit := int64(math.MaxInt64/2) / int64(aging)
+	steps := int64(priority)
+	if steps > limit {
+		steps = limit
+	} else if steps < -limit {
+		steps = -limit
+	}
+	return now.Add(-time.Duration(steps) * aging)
 }
 
 // promote moves delayed tasks whose RunAt has passed to the ready queue.
