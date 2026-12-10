@@ -107,32 +107,34 @@ jobs:
         run: staticcheck ./...
 
       - name: Test with race detector
-        run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
+        # -coverpkg counts code a test reaches in other packages, such as the
+        # dispatcher run through the public Queue API.
+        run: go test -count=1 -race -coverpkg="$(go list ./... | grep -v /examples/ | paste -sd, -)" -coverprofile=coverage.txt -covermode=atomic ./...
 
       - name: Test with race detector (backend/mongodb)
         working-directory: backend/mongodb
         env:
           GOKUE_MONGODB_URI: mongodb://localhost:27017
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
       - name: Test with race detector (backend/postgres)
         working-directory: backend/postgres
         env:
           GOKUE_POSTGRES_URI: postgres://postgres:postgres@localhost:5432/postgres
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
       # SQLite runs in-process, so no service is needed.
       - name: Test with race detector (backend/sqlite)
         working-directory: backend/sqlite
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
       - name: Test with race detector (metrics/prometheus)
         working-directory: metrics/prometheus
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
       - name: Test with race detector (otel)
         working-directory: otel
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -coverprofile=coverage.txt -covermode=atomic ./...
 
       - name: Run examples
         run: |
@@ -148,7 +150,7 @@ jobs:
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
-          file: ./coverage.txt
+          files: ./coverage.txt,./backend/mongodb/coverage.txt,./backend/postgres/coverage.txt,./backend/sqlite/coverage.txt,./metrics/prometheus/coverage.txt,./otel/coverage.txt
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
