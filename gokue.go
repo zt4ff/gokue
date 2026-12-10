@@ -454,13 +454,31 @@ func (q *Queue) Submit(ctx context.Context, task Job, opts ...SubmitOption) erro
 		return ErrNilCtx
 	}
 
+	return q.dispatcher.Submit(ctx, q.newTask(task, opts))
+}
+
+// newTask builds the dispatcher task for job with opts applied.
+func (q *Queue) newTask(task Job, opts []SubmitOption) dispatcher.Task {
 	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&t)
 		}
 	}
-	return q.dispatcher.Submit(ctx, t)
+	return t
+}
+
+// task checks the arguments of a submission and builds its task.
+func (q *Queue) task(ctx context.Context, task Job, opts []SubmitOption) (dispatcher.Task, error) {
+	switch {
+	case q == nil:
+		return dispatcher.Task{}, ErrNilQueue
+	case task == nil:
+		return dispatcher.Task{}, ErrNilJob
+	case ctx == nil:
+		return dispatcher.Task{}, ErrNilCtx
+	}
+	return q.newTask(task, opts), nil
 }
 
 // TrySubmit attempts to add a job to the queue without blocking.
@@ -477,13 +495,7 @@ func (q *Queue) TrySubmit(ctx context.Context, task Job, opts ...SubmitOption) e
 		return ErrNilCtx
 	}
 
-	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&t)
-		}
-	}
-	return q.dispatcher.TrySubmit(ctx, t)
+	return q.dispatcher.TrySubmit(ctx, q.newTask(task, opts))
 }
 
 // Run submits a job to the queue using a background context and returns the

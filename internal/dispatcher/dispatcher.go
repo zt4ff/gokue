@@ -76,6 +76,9 @@ type Task struct {
 	RunAt time.Time
 	// Delay, when non-nil, sets RunAt to SubmittedAt plus Delay.
 	Delay *time.Duration
+	// ID identifies the task. Persistent dispatchers and SubmitControl
+	// generate one when empty.
+	ID job.ID
 	// Priority orders ready in-memory tasks: higher runs first, equal
 	// priorities run in submission order. Persistent dispatchers ignore it.
 	Priority int
@@ -90,6 +93,8 @@ type Task struct {
 	holdsSlot bool
 	// seq orders tasks of equal priority by submission.
 	seq uint64
+	// ctl follows tasks submitted with SubmitControl; nil otherwise.
+	ctl *Control
 	// gauge is the live gauge, scheduled or queued, that counts the task
 	// while it is on its way to or held by the scheduler.
 	gauge gauge
@@ -161,6 +166,10 @@ type Dispatcher struct {
 	limits *limiters
 	// nudge tells the scheduler a limited attempt finished.
 	nudge chan struct{}
+	// live maps job IDs to the *Control of jobs followed in this process.
+	live sync.Map
+	// cancels passes IDs of cancelled tasks to the scheduler.
+	cancels chan job.ID
 	// work counts accepted in-memory tasks that have not finished.
 	work sync.WaitGroup
 	// quit is closed when the dispatcher shuts down, interrupting in-progress retry sleeps.
@@ -233,6 +242,7 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 		d.slots = make(chan struct{}, cfg.QueueSize)
 		d.schedule = make(chan Task)
 		d.due = make(chan Task)
+		d.cancels = make(chan job.ID)
 		d.wg.Add(1)
 		go d.scheduler()
 	}
@@ -555,6 +565,11 @@ func (d *Dispatcher) worker(stop <-chan struct{}) {
 			continue
 		default:
 		}
+		if task.ctl.isCancelled() {
+			d.endLimited(task.Name)
+			d.finishCancelled(task)
+			continue
+		}
 		d.releaseSlot(&task)
 		d.running.Add(1)
 		d.run(task)
@@ -571,7 +586,12 @@ func (d *Dispatcher) run(task Task) {
 	}
 	result, delay, err := d.safeExecute(task)
 	d.endLimited(task.Name)
-	if result != outcomeRetry {
+	switch {
+	case result == outcomeCancelled, result == outcomeRetry && task.ctl.isCancelled():
+		d.finishCancelled(task)
+		return
+	case result != outcomeRetry:
+		task.ctl.finish(err)
 		d.work.Done()
 		return
 	}
@@ -614,6 +634,9 @@ const (
 	// outcomeRetry means the attempt failed and the task should run again
 	// after the returned delay.
 	outcomeRetry
+	// outcomeCancelled means the attempt failed after the task was
+	// cancelled; it does not retry.
+	outcomeCancelled
 )
 
 // execute runs attempt task.attempt of task and records its statistics,
@@ -651,6 +674,9 @@ func (d *Dispatcher) execute(task Task) (outcome, time.Duration, error) {
 	var panicErr *PanicError
 	if errors.As(err, &panicErr) {
 		logger.LogJobPanic(d.logger, task.Name, attempt+1, panicErr.Value, panicErr.Stack)
+	}
+	if err != nil && task.ctl.isCancelled() {
+		return outcomeCancelled, 0, ErrCancelled
 	}
 	if err == nil {
 		duration := time.Since(startTime)
@@ -706,6 +732,8 @@ func (d *Dispatcher) runAttempt(task Task, number int) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, end := task.ctl.begin(ctx)
+	defer end()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = &PanicError{Job: task.Name, Value: recovered, Stack: debug.Stack()}

@@ -48,9 +48,11 @@ func (d *Dispatcher) save(ctx context.Context, task Task) error {
 	if err != nil {
 		return err
 	}
-	id, err := newJobID()
-	if err != nil {
-		return err
+	id := task.ID
+	if id == "" {
+		if id, err = newJobID(); err != nil {
+			return err
+		}
 	}
 	if task.hasOverrides() {
 		d.local.Store(id, localTask{task: task, savedAt: time.Now()})
@@ -182,8 +184,23 @@ func (d *Dispatcher) write(c *claimed, op string, change func(*backend.JobRecord
 	}
 }
 
-// heartbeat renews the record's lease until stop is closed or the lease is lost.
-func (d *Dispatcher) heartbeat(c *claimed, stop <-chan struct{}) {
+// controlFor returns the Control of the job id, creating one owned by the
+// caller if no handle follows the job in this process.
+func (d *Dispatcher) controlFor(id job.ID) (ctl *Control, owned bool) {
+	if v, ok := d.live.Load(id); ok {
+		return v.(*Control), false
+	}
+	ctl = newControl(d, id)
+	if v, loaded := d.live.LoadOrStore(id, ctl); loaded {
+		return v.(*Control), false
+	}
+	return ctl, true
+}
+
+// heartbeat renews the record's lease until stop is closed or the lease is
+// lost. A lease lost because another process cancelled the record cancels
+// the running attempt.
+func (d *Dispatcher) heartbeat(c *claimed, ctl *Control, stop <-chan struct{}) {
 	interval := d.cfg.Lease / 3
 	if interval <= 0 {
 		interval = time.Nanosecond
@@ -201,6 +218,12 @@ func (d *Dispatcher) heartbeat(c *claimed, stop <-chan struct{}) {
 			rec.StartedAt = &now
 		})
 		if !ok {
+			ctx, cancel := context.WithTimeout(context.Background(), storeOpTimeout)
+			rec, err := d.store.Get(ctx, ctl.id)
+			cancel()
+			if err == nil && rec.Status == backend.StatusCancelled {
+				ctl.requestCancel()
+			}
 			return
 		}
 	}
@@ -209,8 +232,8 @@ func (d *Dispatcher) heartbeat(c *claimed, stop <-chan struct{}) {
 // runRecord decodes and runs a claimed record, then saves its outcome.
 func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 	c := &claimed{rec: rec}
-	finish := func(status backend.JobStatus, jobErr error) {
-		d.write(c, "finish", func(r *backend.JobRecord) {
+	finish := func(status backend.JobStatus, jobErr error) bool {
+		return d.write(c, "finish", func(r *backend.JobRecord) {
 			now := time.Now().UTC()
 			r.Status = status
 			r.FinishedAt = &now
@@ -245,7 +268,14 @@ func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 	}
 
 	// Each claim is one attempt; Attempts counts them, including this one.
-	task := Task{Name: string(rec.Name), SubmittedAt: rec.CreatedAt, ctx: context.Background(), firstStart: time.Now()}
+	task := Task{ID: rec.ID, Name: string(rec.Name), SubmittedAt: rec.CreatedAt, ctx: context.Background(), firstStart: time.Now()}
+	// A Control lets Cancel reach the running attempt. Jobs submitted with
+	// a handle in this process already have one.
+	ctl, owned := d.controlFor(rec.ID)
+	task.ctl = ctl
+	if owned {
+		defer d.live.CompareAndDelete(rec.ID, ctl)
+	}
 	if rec.Attempts > 0 {
 		task.attempt = int(rec.Attempts) - 1
 	}
@@ -254,7 +284,9 @@ func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 		d.local.Delete(rec.ID)
 		d.collector.RecordFailed(task.Name, 0)
 		logger.LogJobFailure(d.logger, task.Name, int(rec.Attempts), err, 0)
-		finish(backend.StatusFailed, err)
+		if finish(backend.StatusFailed, err) {
+			ctl.finish(err)
+		}
 		return
 	}
 	task.Job = j
@@ -283,19 +315,32 @@ func (d *Dispatcher) runRecord(rec backend.JobRecord) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		d.heartbeat(c, stop)
+		d.heartbeat(c, ctl, stop)
 	}()
 	result, delay, jobErr := d.safeExecute(task)
 	close(stop)
 	<-done
 
+	if result == outcomeRetry && ctl.isCancelled() {
+		result = outcomeCancelled
+	}
 	switch result {
 	case outcomeSucceeded:
-		finish(backend.StatusSucceeded, nil)
+		if finish(backend.StatusSucceeded, nil) {
+			ctl.finish(nil)
+		}
 	case outcomeRetry:
 		retry(delay, jobErr)
+	case outcomeCancelled:
+		d.local.Delete(rec.ID)
+		d.collector.RecordCancelled(task.Name)
+		logger.LogJobCancelled(d.logger, task.Name, int(rec.Attempts))
+		finish(backend.StatusCancelled, ErrCancelled)
+		ctl.finish(ErrCancelled)
 	default:
-		finish(backend.StatusFailed, jobErr)
+		if finish(backend.StatusFailed, jobErr) {
+			ctl.finish(jobErr)
+		}
 	}
 }
 
@@ -356,9 +401,23 @@ func (d *Dispatcher) reaper() {
 	}
 }
 
-// pruneLocal forgets overrides of jobs that another process picked up.
+// pruneLocal forgets overrides of jobs that another process picked up, and
+// settles handles of jobs that another process finished.
 func (d *Dispatcher) pruneLocal() {
 	cutoff := time.Now().Add(-d.cfg.Lease)
+	d.live.Range(func(key, value any) bool {
+		ctl := value.(*Control)
+		if ctl.savedAt.After(cutoff) {
+			return true
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), storeOpTimeout)
+		err, done := d.storedOutcome(ctx, key.(job.ID))
+		cancel()
+		if done {
+			ctl.finish(err)
+		}
+		return true
+	})
 	d.local.Range(func(key, value any) bool {
 		if value.(localTask).savedAt.After(cutoff) {
 			return true

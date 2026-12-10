@@ -122,6 +122,11 @@ func (d *Dispatcher) limit(q *queues, now time.Time) time.Time {
 
 // accept files t as delayed or ready.
 func (d *Dispatcher) accept(q *queues, t Task) {
+	if t.ctl.isCancelled() {
+		d.count(&t, gaugeNone)
+		d.finishCancelled(t)
+		return
+	}
 	if t.RunAt.After(time.Now()) {
 		d.count(&t, gaugeScheduled)
 		heap.Push(&q.delayed, t)
@@ -176,6 +181,8 @@ func (d *Dispatcher) scheduler() {
 			handed = true
 			t := heap.Pop(&q.ready).(Task)
 			d.count(&t, gaugeNone)
+		case id := <-d.cancels:
+			d.dropCancelled(&q, id)
 		case <-wake:
 		case <-d.nudge:
 		case <-d.quit:
@@ -217,6 +224,7 @@ func (d *Dispatcher) dropAll(q *queues) {
 func (d *Dispatcher) abandon(t Task) {
 	d.releaseSlot(&t)
 	if t.attempt == 0 {
+		t.ctl.finish(ErrDropped)
 		d.collector.RecordDropped(t.Name)
 		logger.LogJobAbandoned(d.logger, t.Name, 0, logger.ReasonDispatcherShutdown, 0)
 	} else {
@@ -224,6 +232,7 @@ func (d *Dispatcher) abandon(t Task) {
 		d.collector.RecordFailed(t.Name, duration)
 		logger.LogJobAbandoned(d.logger, t.Name, t.attempt, logger.ReasonDispatcherShutdown, duration)
 		d.callHook(d.cfg.OnFailure, config.JobEvent{Name: t.Name, Attempt: t.attempt, Err: t.lastErr, Duration: duration})
+		t.ctl.finish(t.lastErr)
 	}
 	d.work.Done()
 }

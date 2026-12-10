@@ -17,6 +17,13 @@ packages are covered by the compatibility promise.
 - `gokue.WithLimit` caps concurrent attempts (`Concurrency`) and start rate
   (`Rate`, `Burst`) per job name. Held-back jobs stay queued while other jobs
   run (#41).
+- `Queue.Enqueue` and `Queue.TryEnqueue` return a `*Handle` with the job's
+  `ID`, `Wait` for its outcome and `Cancel`. `Submit` is unchanged (#42).
+- `Queue.Cancel` cancels a job by ID: queued, delayed and retrying jobs do
+  not run again, and a running job's context is cancelled with cause
+  `ErrCancelled`. Persistent queues mark the record `cancelled`, including
+  for jobs running in another process. New `Cancelled` counters in `Stats`
+  and `JobStats`, and `backend.StatusCancelled` (#36).
 
 ### Changed
 
