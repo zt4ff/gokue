@@ -128,7 +128,8 @@ func RunAt(t time.Time) SubmitOption {
 	}
 }
 
-// Priority returns a SubmitOption that sets the job's priority (default 0).
+// Priority returns a SubmitOption that sets the job's priority (default 0,
+// or the queue's WithDefaultPriority).
 // When several jobs are ready, workers take the highest priority first and
 // jobs of equal priority in submission order; a retry keeps its priority.
 // Priorities are strict unless WithPriorityAging is set: a steady stream of
@@ -295,6 +296,14 @@ func WithLimit(name string, l Limit) Option {
 		}
 		limits[name] = l
 		target.Limits = limits
+	}
+}
+
+// WithDefaultPriority returns an Option that sets the priority of jobs
+// submitted without a Priority option (default 0).
+func WithDefaultPriority(p int) Option {
+	return func(target *config.Config) {
+		target.DefaultPriority = p
 	}
 }
 
@@ -493,7 +502,7 @@ func (q *Queue) Submit(ctx context.Context, task Job, opts ...SubmitOption) erro
 
 // newTask builds the dispatcher task for job with opts applied.
 func (q *Queue) newTask(task Job, opts []SubmitOption) dispatcher.Task {
-	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task}
+	t := dispatcher.Task{Name: jobpkg.NameOf(task), Job: task, Priority: q.config.DefaultPriority}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&t)

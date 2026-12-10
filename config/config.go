@@ -143,6 +143,9 @@ type Config struct {
 	// priority by one for every PriorityAging it has been ready, so lower
 	// priorities are not starved. Zero keeps priorities strict.
 	PriorityAging time.Duration
+	// DefaultPriority is the priority of jobs submitted without a Priority
+	// option.
+	DefaultPriority int
 }
 
 // Limit caps one job name. A zero field means no limit of that kind.
