@@ -7,6 +7,8 @@ packages are covered by the compatibility promise.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-10
+
 ### Added
 
 - `Queue.Resize` changes the worker count while the queue runs, and
@@ -45,7 +47,8 @@ packages are covered by the compatibility promise.
 - New module `github.com/zt4ff/gokue/backend/sqlite/v2`: a SQLite
   `JobStore` on the pure-Go `modernc.org/sqlite` driver (no cgo), for
   single-host persistence. It passes the `backend/storetest` suite and runs in
-  CI (#32).
+  CI. Released as `backend/sqlite/v2.4.0`, which works with core `v2.4.0` and
+  later (#32).
 
 ### Changed
 
@@ -228,7 +231,8 @@ and imports change from `github.com/zt4ff/gokue/...` to
 
 - Initial tagged version.
 
-[Unreleased]: https://github.com/zt4ff/gokue/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/zt4ff/gokue/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/zt4ff/gokue/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/zt4ff/gokue/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/zt4ff/gokue/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/zt4ff/gokue/compare/v2.1.0...v2.2.0
