@@ -16,6 +16,10 @@ updates:
         patterns: ["*"]
   - package-ecosystem: gomod
     directory: /backend/postgres
+    # Newer releases require a Go newer than the 1.22 this module supports.
+    ignore:
+      - dependency-name: "github.com/jackc/pgx/v5"
+        versions: [">= 5.7.5"]
     schedule:
       interval: weekly
     groups:
@@ -23,6 +27,10 @@ updates:
         patterns: ["*"]
   - package-ecosystem: gomod
     directory: /metrics/prometheus
+    # Newer releases require a Go newer than the 1.22 this module supports.
+    ignore:
+      - dependency-name: "github.com/prometheus/client_golang"
+        versions: [">= 1.23.0"]
     schedule:
       interval: weekly
     groups:
@@ -30,6 +38,10 @@ updates:
         patterns: ["*"]
   - package-ecosystem: gomod
     directory: /otel
+    # Newer releases require a Go newer than the 1.22 this module supports.
+    ignore:
+      - dependency-name: "go.opentelemetry.io/otel*"
+        versions: [">= 1.36.0"]
     schedule:
       interval: weekly
     groups:
