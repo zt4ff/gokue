@@ -42,6 +42,10 @@ packages are covered by the compatibility promise.
   `ParseCron`/`ParseCronIn`. On persistent queues every process can register
   the same recurring job and each run still happens once, keyed by name and
   run time. `Close` stops recurring jobs (#39).
+- New module `github.com/zt4ff/gokue/backend/sqlite/v2`: a SQLite
+  `JobStore` on the pure-Go `modernc.org/sqlite` driver (no cgo), for
+  single-host persistence. It passes the `backend/storetest` suite and runs in
+  CI (#32).
 
 ### Changed
 

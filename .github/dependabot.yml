@@ -26,6 +26,19 @@ updates:
       go-deps:
         patterns: ["*"]
   - package-ecosystem: gomod
+    directory: /backend/sqlite
+    # Newer releases require a Go newer than the 1.22 this module supports.
+    ignore:
+      - dependency-name: "modernc.org/sqlite"
+        versions: [">= 1.37.0"]
+      - dependency-name: "modernc.org/libc"
+        versions: [">= 1.62.0"]
+    schedule:
+      interval: weekly
+    groups:
+      go-deps:
+        patterns: ["*"]
+  - package-ecosystem: gomod
     directory: /metrics/prometheus
     # Newer releases require a Go newer than the 1.22 this module supports.
     ignore:
