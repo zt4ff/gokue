@@ -15,6 +15,10 @@ var (
 	// job sees it as the cause of its context's cancellation
 	// (context.Cause).
 	ErrCancelled = dispatcher.ErrCancelled
+	// ErrDuplicate is returned when a job with the same IdempotencyKey was
+	// accepted within its TTL. Enqueue and TryEnqueue then also return a
+	// Handle following that earlier job, when it can still be followed.
+	ErrDuplicate = dispatcher.ErrDuplicate
 	// ErrJobNotFound is returned by Cancel when the queue holds no
 	// unfinished job with the ID, including jobs that already finished.
 	ErrJobNotFound = dispatcher.ErrJobNotFound
@@ -66,10 +70,10 @@ func (q *Queue) enqueue(ctx context.Context, task Job, try bool, opts []SubmitOp
 		return nil, err
 	}
 	ctl, err := q.dispatcher.SubmitControl(ctx, t, try)
-	if err != nil {
+	if ctl == nil {
 		return nil, err
 	}
-	return &Handle{ctl: ctl, q: q}, nil
+	return &Handle{ctl: ctl, q: q}, err
 }
 
 // Cancel cancels the unfinished job id:

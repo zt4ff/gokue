@@ -139,6 +139,22 @@ func Priority(p int) SubmitOption {
 	}
 }
 
+// IdempotencyKey returns a SubmitOption that accepts the job only if no job
+// with the same key was accepted within the last ttl. A duplicate is not
+// queued, and Submit returns ErrDuplicate. Different keys are independent,
+// and a key can be reused once ttl has passed. ttl must be positive.
+//
+// In-memory queues keep keys in the process. Persistent queues derive the
+// record ID from the key, so the check holds across every process that shares
+// the store; there the key stays taken while the earlier job is pending or
+// running even after ttl, and is freed only once that job has finished.
+func IdempotencyKey(key string, ttl time.Duration) SubmitOption {
+	return func(t *dispatcher.Task) {
+		t.Key = key
+		t.KeyTTL = ttl
+	}
+}
+
 // Queue manages job submission, execution, and statistics using a pool of workers.
 type Queue struct {
 	// config holds the queue configuration.

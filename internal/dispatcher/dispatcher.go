@@ -79,6 +79,10 @@ type Task struct {
 	// ID identifies the task. Persistent dispatchers and SubmitControl
 	// generate one when empty.
 	ID job.ID
+	// Key, when set, is the idempotency key: another task with the same Key
+	// accepted within KeyTTL is rejected with ErrDuplicate.
+	Key    string
+	KeyTTL time.Duration
 	// Priority orders ready in-memory tasks: higher runs first, equal
 	// priorities run in submission order. Persistent dispatchers ignore it.
 	Priority int
@@ -170,6 +174,8 @@ type Dispatcher struct {
 	live sync.Map
 	// cancels passes IDs of cancelled tasks to the scheduler.
 	cancels chan job.ID
+	// keys holds idempotency keys of in-memory tasks.
+	keys keys
 	// work counts accepted in-memory tasks that have not finished.
 	work sync.WaitGroup
 	// quit is closed when the dispatcher shuts down, interrupting in-progress retry sleeps.
@@ -329,19 +335,42 @@ func (d *Dispatcher) Submit(ctx context.Context, task Task) error {
 	if d.store != nil {
 		return d.save(ctx, task)
 	}
+	held, ok := d.claimKey(task)
+	if !ok {
+		return d.rejectDuplicate(task.Name)
+	}
 
 	select {
 	case d.slots <- struct{}{}:
 	case <-ctx.Done():
+		d.releaseKey(task, held)
 		d.collector.RecordDropped(task.Name)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonContextCancelled)
 		return ctx.Err()
 	case <-d.closing:
+		d.releaseKey(task, held)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonDispatcherClosed)
 		return ErrClosed
 	}
 	d.enqueue(task)
 	return nil
+}
+
+// claimKey reserves the idempotency key of an in-memory task. ok is false
+// if the key is taken.
+func (d *Dispatcher) claimKey(task Task) (held *keyEntry, ok bool) {
+	if task.Key == "" {
+		return nil, true
+	}
+	held, existing := d.keys.claim(task.Key, task.KeyTTL, task.ctl)
+	return held, existing == nil
+}
+
+// releaseKey frees the key claimed for a task that was not accepted.
+func (d *Dispatcher) releaseKey(task Task, held *keyEntry) {
+	if held != nil {
+		d.keys.release(task.Key, held)
+	}
 }
 
 // enqueue hands an accepted task, which holds a slot, to the scheduler. The
@@ -377,6 +406,9 @@ func prepareTask(ctx context.Context, task Task) (Task, error) {
 	}
 	if task.Delay != nil && *task.Delay < 0 {
 		return task, fmt.Errorf("%w: delay cannot be negative", ErrInvalidTask)
+	}
+	if task.Key != "" && task.KeyTTL <= 0 {
+		return task, fmt.Errorf("%w: idempotency key TTL must be positive", ErrInvalidTask)
 	}
 	if task.Name == "" {
 		task.Name = job.NameOf(task.Job)
@@ -415,12 +447,17 @@ func (d *Dispatcher) TrySubmit(ctx context.Context, task Task) error {
 	if d.store != nil {
 		return d.save(ctx, task)
 	}
+	held, ok := d.claimKey(task)
+	if !ok {
+		return d.rejectDuplicate(task.Name)
+	}
 
 	select {
 	case d.slots <- struct{}{}:
 		d.enqueue(task)
 		return nil
 	default:
+		d.releaseKey(task, held)
 		d.collector.RecordDropped(task.Name)
 		logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonQueueFull)
 		return ErrQueueFull

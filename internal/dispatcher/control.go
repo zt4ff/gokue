@@ -187,6 +187,9 @@ func (e *RemoteError) Error() string { return fmt.Sprintf("job %s failed: %s", e
 // SubmitControl is Submit, or TrySubmit if try is set, that returns a
 // Control for the accepted job.
 func (d *Dispatcher) SubmitControl(ctx context.Context, task Task, try bool) (*Control, error) {
+	if task.Key != "" && d.store != nil {
+		task.ID = KeyID(task.Key)
+	}
 	if task.ID == "" {
 		id, err := newJobID()
 		if err != nil {
@@ -196,7 +199,11 @@ func (d *Dispatcher) SubmitControl(ctx context.Context, task Task, try bool) (*C
 	}
 	c := newControl(d, task.ID)
 	task.ctl = c
-	d.live.Store(task.ID, c)
+	if v, loaded := d.live.LoadOrStore(task.ID, c); loaded {
+		// Only a keyed persistent job can reuse an ID: an unfinished job in
+		// this process already holds the key.
+		return v.(*Control), d.rejectDuplicate(task.Name)
+	}
 	var err error
 	if try {
 		err = d.TrySubmit(ctx, task)
@@ -205,6 +212,9 @@ func (d *Dispatcher) SubmitControl(ctx context.Context, task Task, try bool) (*C
 	}
 	if err != nil {
 		d.live.CompareAndDelete(task.ID, c)
+		if errors.Is(err, ErrDuplicate) {
+			return d.duplicateControl(task.Key), err
+		}
 		return nil, err
 	}
 	return c, nil

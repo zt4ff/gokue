@@ -49,6 +49,9 @@ func (d *Dispatcher) save(ctx context.Context, task Task) error {
 		return err
 	}
 	id := task.ID
+	if task.Key != "" {
+		id = KeyID(task.Key)
+	}
 	if id == "" {
 		if id, err = newJobID(); err != nil {
 			return err
@@ -69,8 +72,15 @@ func (d *Dispatcher) save(ctx context.Context, task Task) error {
 		runAt := task.RunAt.UTC()
 		rec.RunAt = &runAt
 	}
-	if err := d.store.Save(ctx, rec); err != nil {
+	save := d.store.Save
+	if task.Key != "" {
+		save = func(ctx context.Context, rec backend.JobRecord) error { return d.saveKeyed(ctx, rec, task.KeyTTL) }
+	}
+	if err := save(ctx, rec); err != nil {
 		d.local.Delete(id)
+		if errors.Is(err, ErrDuplicate) {
+			logger.LogSubmitRejected(d.logger, task.Name, logger.ReasonDuplicate)
+		}
 		return err
 	}
 	d.collector.RecordEnqueued(task.Name)

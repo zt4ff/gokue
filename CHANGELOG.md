@@ -29,6 +29,11 @@ packages are covered by the compatibility promise.
   result without type assertions. In-memory queues only (#43).
 - `Queue.EnqueueBatch` and `Group` submit, wait for and cancel related jobs
   together; `Group.Wait` joins the failures with `errors.Join` (#44).
+- `IdempotencyKey(key, ttl)` submit option: a job whose key was accepted
+  within `ttl` is not queued and `Submit` returns `ErrDuplicate`;
+  `Enqueue` also returns a `Handle` for the earlier job. Persistent queues
+  derive the record ID from the key, so the check holds across processes
+  sharing a store (#38).
 
 ### Changed
 
