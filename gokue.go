@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -166,6 +167,11 @@ type Queue struct {
 	collector *stats.Collector
 	// closed is set once Close or CloseWithMode is called.
 	closed atomic.Bool
+	// recurring holds the running recurring jobs by name.
+	recurMu   sync.Mutex
+	recurring map[string]*Recurring
+	// clock, when set, replaces the real clock for recurring jobs.
+	clock clock
 }
 
 // WithMongoDB sets Config.MemoryType to config.MongoDB.
@@ -564,6 +570,7 @@ func (q *Queue) CloseWithMode(ctx context.Context, mode ShutdownMode) error {
 	}
 	if mode == DrainMode || mode == ImmediateMode {
 		q.closed.Store(true)
+		q.stopRecurring()
 	}
 	return q.dispatcher.CloseWithMode(ctx, mode)
 }

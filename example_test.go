@@ -194,3 +194,35 @@ func ExampleQueue_Cancel() {
 	// Output:
 	// true
 }
+
+func ExampleQueue_Recur() {
+	ctx := context.Background()
+	queue, err := gokue.NewQueue()
+	if err != nil {
+		panic(err)
+	}
+	defer queue.Close(ctx)
+
+	// Use gokue.ParseCron("*/5 * * * *") for cron expressions.
+	schedule, err := gokue.Every(10 * time.Millisecond)
+	if err != nil {
+		panic(err)
+	}
+	ran := make(chan struct{}, 1)
+	nightly, err := queue.Recur("cleanup", schedule, exampleJobFunc(func(context.Context) error {
+		select {
+		case ran <- struct{}{}:
+		default:
+		}
+		return nil
+	}))
+	if err != nil {
+		panic(err)
+	}
+	<-ran
+	nightly.Stop()
+	fmt.Println("cleanup ran")
+
+	// Output:
+	// cleanup ran
+}

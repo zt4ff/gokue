@@ -36,6 +36,11 @@ packages are covered by the compatibility promise.
   `Enqueue` also returns a `Handle` for the earlier job. Persistent queues
   derive the record ID from the key, so the check holds across processes
   sharing a store (#38).
+- Recurring jobs: `Queue.Recur(name, schedule, job)` submits a job on a
+  `Schedule` from `Every(d)` or a five-field cron expression parsed by
+  `ParseCron`/`ParseCronIn`. On persistent queues every process can register
+  the same recurring job and each run still happens once, keyed by name and
+  run time. `Close` stops recurring jobs (#39).
 
 ### Changed
 
