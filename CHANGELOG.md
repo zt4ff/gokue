@@ -12,6 +12,13 @@ packages are covered by the compatibility promise.
 - `Queue.Resize` changes the worker count while the queue runs, and
   `Queue.Workers` reports it. Surplus workers exit after their current job
   (#40).
+- `gokue.Priority` submit option. In-memory queues run the ready job with
+  the highest priority first and equal priorities in submission order (#37).
+
+### Changed
+
+- In-memory queues hand every accepted job to the scheduler goroutine, which
+  orders ready jobs by priority, instead of a buffered channel (#37).
 
 ## [2.4.0] - 2026-11-30
 

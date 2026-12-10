@@ -127,6 +127,18 @@ func RunAt(t time.Time) SubmitOption {
 	}
 }
 
+// Priority returns a SubmitOption that sets the job's priority (default 0).
+// When several jobs are ready, workers take the highest priority first and
+// jobs of equal priority in submission order; a retry keeps its priority.
+// Priorities are strict: a steady stream of high-priority jobs delays
+// lower ones indefinitely. Persistent queues ignore priority and claim jobs
+// in the order they were saved.
+func Priority(p int) SubmitOption {
+	return func(t *dispatcher.Task) {
+		t.Priority = p
+	}
+}
+
 // Queue manages job submission, execution, and statistics using a pool of workers.
 type Queue struct {
 	// config holds the queue configuration.

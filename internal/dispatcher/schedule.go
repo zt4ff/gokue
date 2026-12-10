@@ -8,19 +8,65 @@ import (
 	"github.com/zt4ff/gokue/v2/internal/logger"
 )
 
-// taskHeap orders scheduled tasks by RunAt, then by submission time.
-type taskHeap []Task
+// gauge is the live gauge counting a task held by the scheduler.
+type gauge int8
 
-func (h taskHeap) Len() int { return len(h) }
-func (h taskHeap) Less(i, j int) bool {
+const (
+	gaugeNone gauge = iota
+	gaugeScheduled
+	gaugeQueued
+)
+
+// count moves t from the gauge it is counted in to g.
+func (d *Dispatcher) count(t *Task, g gauge) {
+	if t.gauge == g {
+		return
+	}
+	switch t.gauge {
+	case gaugeScheduled:
+		d.scheduled.Add(-1)
+	case gaugeQueued:
+		d.queued.Add(-1)
+	}
+	switch g {
+	case gaugeScheduled:
+		d.scheduled.Add(1)
+	case gaugeQueued:
+		d.queued.Add(1)
+	}
+	t.gauge = g
+}
+
+// delayHeap orders delayed tasks by RunAt, then by submission.
+type delayHeap []Task
+
+func (h delayHeap) Len() int { return len(h) }
+func (h delayHeap) Less(i, j int) bool {
 	if !h[i].RunAt.Equal(h[j].RunAt) {
 		return h[i].RunAt.Before(h[j].RunAt)
 	}
-	return h[i].SubmittedAt.Before(h[j].SubmittedAt)
+	return h[i].seq < h[j].seq
 }
-func (h taskHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *taskHeap) Push(x any)   { *h = append(*h, x.(Task)) }
-func (h *taskHeap) Pop() any {
+func (h delayHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *delayHeap) Push(x any)   { *h = append(*h, x.(Task)) }
+func (h *delayHeap) Pop() any     { return popLast((*[]Task)(h)) }
+
+// readyHeap orders ready tasks by priority, highest first, then by
+// submission.
+type readyHeap []Task
+
+func (h readyHeap) Len() int { return len(h) }
+func (h readyHeap) Less(i, j int) bool {
+	if h[i].Priority != h[j].Priority {
+		return h[i].Priority > h[j].Priority
+	}
+	return h[i].seq < h[j].seq
+}
+func (h readyHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *readyHeap) Push(x any)   { *h = append(*h, x.(Task)) }
+func (h *readyHeap) Pop() any     { return popLast((*[]Task)(h)) }
+
+func popLast(h *[]Task) Task {
 	old := *h
 	t := old[len(old)-1]
 	old[len(old)-1] = Task{}
@@ -28,48 +74,81 @@ func (h *taskHeap) Pop() any {
 	return t
 }
 
-// scheduler holds delayed tasks and retries waiting for their backoff, and
-// hands each one to a free worker once its RunAt has passed. On quit it drops
-// everything it still holds.
+// queues is the state owned by the scheduler goroutine.
+type queues struct {
+	delayed delayHeap
+	ready   readyHeap
+}
+
+// accept files t as delayed or ready.
+func (d *Dispatcher) accept(q *queues, t Task) {
+	if t.RunAt.After(time.Now()) {
+		d.count(&t, gaugeScheduled)
+		heap.Push(&q.delayed, t)
+		return
+	}
+	d.count(&t, gaugeQueued)
+	heap.Push(&q.ready, t)
+}
+
+// promote moves delayed tasks whose RunAt has passed to the ready queue.
+func (d *Dispatcher) promote(q *queues, now time.Time) {
+	for len(q.delayed) > 0 && !q.delayed[0].RunAt.After(now) {
+		d.accept(q, heap.Pop(&q.delayed).(Task))
+	}
+}
+
+// scheduler holds accepted tasks: delayed tasks and retries until their RunAt
+// has passed, then ready tasks until a worker is free. It always hands out
+// the ready task with the highest priority. On quit it drops everything it
+// still holds.
 func (d *Dispatcher) scheduler() {
 	defer d.wg.Done()
-	var h taskHeap
+	var q queues
 	for {
-		var due chan Task
+		d.promote(&q, time.Now())
+
+		var out chan Task
 		var next Task
+		if len(q.ready) > 0 {
+			out, next = d.due, q.ready[0]
+		}
 		var wake <-chan time.Time
 		var timer *time.Timer
-		if len(h) > 0 {
-			if wait := time.Until(h[0].RunAt); wait <= 0 {
-				due, next = d.due, h[0]
-			} else {
-				timer = time.NewTimer(wait)
-				wake = timer.C
-			}
+		if len(q.delayed) > 0 {
+			timer = time.NewTimer(time.Until(q.delayed[0].RunAt))
+			wake = timer.C
 		}
 
 		select {
 		case t := <-d.schedule:
-			heap.Push(&h, t)
-		case due <- next:
-			heap.Pop(&h)
-			d.scheduled.Add(-1)
+			d.accept(&q, t)
+		case out <- next:
+			t := heap.Pop(&q.ready).(Task)
+			d.count(&t, gaugeNone)
 		case <-wake:
 		case <-d.quit:
 			if timer != nil {
 				timer.Stop()
 			}
-			for _, t := range h {
-				d.scheduled.Add(-1)
-				d.abandon(t)
-			}
-			d.dropQueued()
+			d.dropAll(&q)
 			return
 		}
 		if timer != nil {
 			timer.Stop()
 		}
 	}
+}
+
+// dropAll abandons every task the scheduler holds.
+func (d *Dispatcher) dropAll(q *queues) {
+	for _, h := range [][]Task{q.delayed, q.ready} {
+		for _, t := range h {
+			d.count(&t, gaugeNone)
+			d.abandon(t)
+		}
+	}
+	q.delayed, q.ready = nil, nil
 }
 
 // abandon gives up on a task during shutdown. A retry counts as failed, as
@@ -86,18 +165,6 @@ func (d *Dispatcher) abandon(t Task) {
 		d.callHook(d.cfg.OnFailure, config.JobEvent{Name: t.Name, Attempt: t.attempt, Err: t.lastErr, Duration: duration})
 	}
 	d.work.Done()
-}
-
-// dropQueued abandons tasks still waiting in the tasks channel.
-func (d *Dispatcher) dropQueued() {
-	for {
-		select {
-		case t := <-d.tasks:
-			d.abandon(t)
-		default:
-			return
-		}
-	}
 }
 
 // releaseSlot frees the queue slot t holds, if any.

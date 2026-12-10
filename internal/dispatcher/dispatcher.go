@@ -76,6 +76,9 @@ type Task struct {
 	RunAt time.Time
 	// Delay, when non-nil, sets RunAt to SubmittedAt plus Delay.
 	Delay *time.Duration
+	// Priority orders ready in-memory tasks: higher runs first, equal
+	// priorities run in submission order. Persistent dispatchers ignore it.
+	Priority int
 
 	// attempt is the 0-indexed attempt the task runs next, lastErr the error
 	// of the previous attempt and firstStart the start of attempt 0.
@@ -85,6 +88,11 @@ type Task struct {
 	// holdsSlot reports that the task occupies a queue slot until a worker
 	// takes it.
 	holdsSlot bool
+	// seq orders tasks of equal priority by submission.
+	seq uint64
+	// gauge is the live gauge, scheduled or queued, that counts the task
+	// while it is on its way to or held by the scheduler.
+	gauge gauge
 
 	// ctx carries the submit context's values (not its cancellation) to the job.
 	ctx context.Context
@@ -108,7 +116,10 @@ func (e *PanicError) Error() string {
 // and statistics collection.
 //
 // Concurrency Model:
-//   - Workers: WorkerCount goroutines continuously read from the tasks channel.
+//   - Scheduler: one goroutine holds accepted in-memory tasks, delayed ones by
+//     RunAt and ready ones by priority, and hands the best ready task to the
+//     next free worker.
+//   - Workers: WorkerCount goroutines (see Resize) run the tasks handed over.
 //   - Submit: Synchronized with submitMu to prevent submissions after Close.
 //   - Close: Blocks until all workers have finished processing (drain mode).
 //   - Quit Channel: Signals workers to abandon retry delays and proceed gracefully.
@@ -132,17 +143,20 @@ type Dispatcher struct {
 	liveWorkers atomic.Int64
 	// logger provides structured logging for observability.
 	logger logger.Logger
-	// tasks carries tasks that are ready to run to workers.
-	tasks chan Task
 	// slots limits accepted tasks waiting to start, ready or delayed, to
 	// QueueSize. Retries do not take a slot.
 	slots chan struct{}
-	// schedule passes delayed tasks and retries to the scheduler, which sends
-	// them on due once their RunAt has passed.
+	// schedule passes accepted tasks and retries to the scheduler. It holds
+	// them until their RunAt has passed and sends the highest-priority ready
+	// task on due to the next free worker.
 	schedule chan Task
 	due      chan Task
-	// scheduled is the number of tasks held by the scheduler (live gauge).
+	// scheduled counts tasks waiting for their RunAt and queued tasks ready
+	// to run but not yet taken by a worker (live gauges).
 	scheduled atomic.Int64
+	queued    atomic.Int64
+	// seq numbers accepted tasks.
+	seq atomic.Uint64
 	// work counts accepted in-memory tasks that have not finished.
 	work sync.WaitGroup
 	// quit is closed when the dispatcher shuts down, interrupting in-progress retry sleeps.
@@ -205,11 +219,9 @@ func NewDispatcher(cfg config.Config, collector *stats.Collector) *Dispatcher {
 	if cfg.Store != nil {
 		d.store = cfg.Store
 		d.codec = cfg.Codec
-		d.tasks = make(chan Task)
 		d.wake = make(chan struct{}, cfg.WorkerCount)
 		go d.reaper()
 	} else {
-		d.tasks = make(chan Task, cfg.QueueSize)
 		d.slots = make(chan struct{}, cfg.QueueSize)
 		d.schedule = make(chan Task)
 		d.due = make(chan Task)
@@ -311,22 +323,22 @@ func (d *Dispatcher) Submit(ctx context.Context, task Task) error {
 	return nil
 }
 
-// enqueue hands an accepted task, which holds a slot, to the workers or the
-// scheduler. The caller holds submitMu with closed false, so neither has quit
-// and neither send blocks for long: tasks has room for every slot and the
-// scheduler always accepts.
+// enqueue hands an accepted task, which holds a slot, to the scheduler. The
+// caller holds submitMu with closed false, so the scheduler has not quit and
+// always accepts.
 func (d *Dispatcher) enqueue(task Task) {
 	task.holdsSlot = true
+	task.seq = d.seq.Add(1)
 	d.work.Add(1)
 	d.collector.RecordEnqueued(task.Name)
 	logger.LogSubmitEnqueued(d.logger, task.Name)
+	// Counted before the hand-off so Stats sees it once Submit returns.
 	if task.RunAt.After(time.Now()) {
-		// Counted before the hand-off so Stats sees it once Submit returns.
-		d.scheduled.Add(1)
-		d.schedule <- task
-		return
+		d.count(&task, gaugeScheduled)
+	} else {
+		d.count(&task, gaugeQueued)
 	}
-	d.tasks <- task
+	d.schedule <- task
 }
 
 // prepareTask validates task and fills in its derived defaults. The job's
@@ -497,7 +509,7 @@ func (d *Dispatcher) JobStats() map[string]stats.JobSnapshot {
 func (d *Dispatcher) Stats() stats.Snapshot {
 	s := d.collector.Snapshot()
 	running := d.running.Load()
-	s.QueueDepth = len(d.tasks)
+	s.QueueDepth = int(d.queued.Load())
 	s.Scheduled = int(d.scheduled.Load())
 	s.Running = int(running)
 	if idle := d.liveWorkers.Load() - running; idle > 0 {
@@ -513,8 +525,8 @@ func (d *Dispatcher) Backlog() int {
 	return len(d.slots)
 }
 
-// worker runs ready tasks and tasks the scheduler hands over until quit.
-// Once quit is signalled, tasks still waiting are dropped instead of executed.
+// worker runs the tasks the scheduler hands over until stop or quit. Once
+// quit is signalled, the scheduler drops the tasks it still holds.
 func (d *Dispatcher) worker(stop <-chan struct{}) {
 	defer d.wg.Done()
 	defer d.liveWorkers.Add(-1)
@@ -522,12 +534,10 @@ func (d *Dispatcher) worker(stop <-chan struct{}) {
 	for {
 		var task Task
 		select {
-		case task = <-d.tasks:
 		case task = <-d.due:
 		case <-stop:
 			return
 		case <-d.quit:
-			d.dropQueued()
 			return
 		}
 		select {
@@ -558,7 +568,7 @@ func (d *Dispatcher) run(task Task) {
 	task.attempt++
 	task.lastErr = err
 	task.RunAt = time.Now().Add(delay)
-	d.scheduled.Add(1)
+	d.count(&task, gaugeScheduled)
 	select {
 	case <-d.quit:
 	default:
@@ -568,7 +578,7 @@ func (d *Dispatcher) run(task Task) {
 		case <-d.quit:
 		}
 	}
-	d.scheduled.Add(-1)
+	d.count(&task, gaugeNone)
 	d.abandon(task)
 }
 
