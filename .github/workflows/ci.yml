@@ -163,26 +163,26 @@ jobs:
         with:
           go-version: stable
       # Runs the linters and the gofmt check configured in .golangci.yml.
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: backend/mongodb
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: backend/postgres
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: backend/sqlite
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: metrics/prometheus
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: otel
